@@ -16,8 +16,9 @@ namespace impeller::android {
 
 namespace {
 // App-declared HDR/SDR headroom for the onscreen extended-range surface,
-// consumed by SetContents' ASurfaceTransaction_setExtendedRangeBrightness call.
-// Defaults to 1.0 (SDR), so non-HDR apps are unaffected. The embedder sets it
+// consumed by SetContents' ASurfaceTransaction_setExtendedRangeBrightness call
+// and its buffer dataspace (extended range only above 1.0). Defaults to 1.0
+// (SDR), so non-HDR apps are unaffected. The embedder sets it
 // (FlutterRenderer.setHdrHeadroom -> FlutterJNI ->
 // SetExtendedRangeBrightnessRatio) to the display headroom it is rendering HDR
 // content against. Atomic: written on the platform thread, read on the raster
@@ -116,20 +117,33 @@ bool SurfaceTransaction::SetContents(const SurfaceControl* control,
       acquire_fence.is_valid() ? acquire_fence.release() : -1  //
   );
 
-  // For F16 buffers, set ExtendedSRGB dataspace so the compositor preserves
-  // values outside [0,1] (HDR/EDR headroom). This is the Android equivalent
-  // of iOS/macOS kCGColorSpaceExtendedSRGB.
+  // For F16 buffers, set the ExtendedSRGB dataspace while the app declares
+  // HDR content (an HDR/SDR ratio above 1.0, SetExtendedRangeBrightnessRatio)
+  // so the compositor preserves values outside [0,1] (HDR/EDR headroom). This
+  // is the Android equivalent of iOS/macOS kCGColorSpaceExtendedSRGB.
+  //
+  // Otherwise label the buffer plain sRGB. For [0,1] values the two are the
+  // same (BT.709 primaries, sRGB transfer), so SDR content looks the same,
+  // but an extended-range label is what some compositors key HDR mode on:
+  // Samsung One UI switches the panel to HDR mode and dims the layer's SDR
+  // white to reserve headroom whenever the label says extended range, even
+  // with nothing brighter than SDR white on screen (OLYM-1122: a dim app on
+  // a Galaxy S23). The dataspace is per-buffer state, so the label follows
+  // the ratio frame by frame with no swapchain work.
   static bool logged_once = false;
   const bool is_f16 = buffer->GetDescriptor().format ==
                       HardwareBufferFormat::kR16G16B16A16Float;
   const bool ds_available =
       GetProcTable().ASurfaceTransaction_setBufferDataSpace.IsAvailable();
+  const float erb_ratio = GetExtendedRangeBrightnessRatio();
+  const bool extended_range = erb_ratio > 1.0f;
 
   if (is_f16 && ds_available) {
     GetProcTable().ASurfaceTransaction_setBufferDataSpace(
         transaction_.get().tx,  //
         control->GetHandle(),   //
-        ADATASPACE_SCRGB        // gamma-encoded ExtendedSRGB
+        extended_range ? ADATASPACE_SCRGB  // gamma-encoded ExtendedSRGB
+                       : ADATASPACE_SRGB   // SDR content only
     );
   }
 
@@ -145,7 +159,6 @@ bool SurfaceTransaction::SetContents(const SurfaceControl* control,
   const bool erb_available =
       GetProcTable()
           .ASurfaceTransaction_setExtendedRangeBrightness.IsAvailable();
-  const float erb_ratio = GetExtendedRangeBrightnessRatio();
   if (is_f16 && erb_available) {
     GetProcTable().ASurfaceTransaction_setExtendedRangeBrightness(
         transaction_.get().tx,  //
@@ -158,7 +171,8 @@ bool SurfaceTransaction::SetContents(const SurfaceControl* control,
   if (!logged_once) {
     FML_LOG(INFO) << "SetContents: format=" << (is_f16 ? "F16" : "RGBA8")
                   << ", setBufferDataSpace available=" << ds_available
-                  << ", dataspace=" << (is_f16 ? "SCRGB" : "default")
+                  << ", dataspace="
+                  << (is_f16 ? (extended_range ? "SCRGB" : "SRGB") : "default")
                   << ", setExtendedRangeBrightness available=" << erb_available
                   << ", extendedRange=" << erb_ratio;
     logged_once = true;
