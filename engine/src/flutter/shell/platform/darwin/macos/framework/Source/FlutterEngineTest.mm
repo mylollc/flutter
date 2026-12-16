@@ -729,7 +729,7 @@ TEST_F(FlutterEngineTest, FlutterTextureRegistryDoesNotReturnEngine) {
   EXPECT_EQ(weakEngine, nil);
 }
 
-// -releaseOnRenderThread: must extend the object's lifetime past the calling
+// -releaseRetainedObjectOnRenderThread: must extend the object's lifetime past the calling
 // (platform) thread and release it on the render (raster) thread, never
 // synchronously. This is the primitive underpinning the external-texture
 // use-after-free fix below.
@@ -739,21 +739,19 @@ TEST_F(FlutterEngineTest, ReleaseOnRenderThreadDefersReleaseOffCallingThread) {
 
   NSThread* callingThread = [NSThread currentThread];
   __block NSThread* deallocThread = nil;
-  fml::AutoResetWaitableEvent latch;
-  fml::AutoResetWaitableEvent* latchPtr = &latch;
+  auto latch = std::make_shared<fml::AutoResetWaitableEvent>();
 
+  void* baton;
   @autoreleasepool {
     ThreadRecordingTexture* sentinel = [[ThreadRecordingTexture alloc] initWithDeallocHandler:^{
       deallocThread = [NSThread currentThread];
-      latchPtr->Signal();
+      latch->Signal();
     }];
-    [engine releaseOnRenderThread:sentinel];
-    // Drop the only other strong reference; the render-thread task now solely
-    // owns the sentinel and must release it when the raster runner drains.
-    sentinel = nil;
+    baton = (__bridge_retained void*)sentinel;
   }
+  [engine releaseRetainedObjectOnRenderThread:baton];
 
-  ASSERT_FALSE(latch.WaitWithTimeout(fml::TimeDelta::FromSeconds(30)));
+  ASSERT_FALSE(latch->WaitWithTimeout(fml::TimeDelta::FromSeconds(30)));
   EXPECT_NE(deallocThread, nil);
   EXPECT_NE(deallocThread, callingThread);
 }
@@ -773,14 +771,13 @@ TEST_F(FlutterEngineTest, UnregisterTextureDefersWrapperReleaseToRenderThread) {
 
   NSThread* callingThread = [NSThread currentThread];
   __block NSThread* deallocThread = nil;
-  fml::AutoResetWaitableEvent latch;
-  fml::AutoResetWaitableEvent* latchPtr = &latch;
+  auto latch = std::make_shared<fml::AutoResetWaitableEvent>();
   int64_t textureID = 0;
 
   @autoreleasepool {
     ThreadRecordingTexture* texture = [[ThreadRecordingTexture alloc] initWithDeallocHandler:^{
       deallocThread = [NSThread currentThread];
-      latchPtr->Signal();
+      latch->Signal();
     }];
     textureID = [textures registerTexture:texture];
     EXPECT_NE(textureID, 0);
@@ -791,7 +788,7 @@ TEST_F(FlutterEngineTest, UnregisterTextureDefersWrapperReleaseToRenderThread) {
 
   [textures unregisterTexture:textureID];
 
-  ASSERT_FALSE(latch.WaitWithTimeout(fml::TimeDelta::FromSeconds(30)));
+  ASSERT_FALSE(latch->WaitWithTimeout(fml::TimeDelta::FromSeconds(30)));
   EXPECT_NE(deallocThread, nil);
   EXPECT_NE(deallocThread, callingThread);
 }

@@ -431,28 +431,27 @@ class IOSCoreDeviceControl {
     try {
       process = await _processUtils.start(command);
 
-      // Start draining stdout and stderr before waiting for the process to
-      // exit. If nothing reads the pipes, devicectl blocks on write() once its
-      // output exceeds the pipe buffer and never exits, so neither the exit
-      // code below nor devicectl's own --timeout can fire.
-      final Future<String> stdoutFuture = utf8.decodeStream(process.stdout);
-      final Future<String> stderrFuture = utf8.decodeStream(process.stderr);
-
-      final Future<void> cancelFuture = cancelCompleter?.future ?? Completer<void>().future;
-      final Future<dynamic> firstCompleted = Future.any<dynamic>(<Future<dynamic>>[
+      // devicectl can block on a full pipe before it can exit. Attach both
+      // drains and their error handlers immediately, even if cancellation
+      // wins. A killed process may end mid-character in diagnostic output.
+      final Future<List<Object>> completion = Future.wait<Object>(<Future<Object>>[
         process.exitCode,
-        cancelFuture,
+        utf8AllowMalformed.decodeStream(process.stdout),
+        utf8AllowMalformed.decodeStream(process.stderr),
       ]);
-      await firstCompleted;
-
-      if (cancelCompleter?.isCompleted ?? false) {
-        process.kill();
+      final List<Object>? result = cancelCompleter == null
+          ? await completion
+          : await Future.any<List<Object>?>(<Future<List<Object>?>>[
+              completion,
+              cancelCompleter.future.then<List<Object>?>((_) => null),
+            ]);
+      if (result == null || (cancelCompleter?.isCompleted ?? false)) {
         return const <Object?>[];
       }
 
-      final int exitCode = await process.exitCode;
-      final String stdout = await stdoutFuture;
-      final String stderr = await stderrFuture;
+      final exitCode = result[0] as int;
+      final stdout = result[1] as String;
+      final stderr = result[2] as String;
 
       var isToolPossiblyShutdown = false;
       if (_fileSystem is ErrorHandlingFileSystem) {

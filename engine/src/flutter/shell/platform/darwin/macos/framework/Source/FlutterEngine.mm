@@ -1838,13 +1838,10 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
   return _embedderAPI.UnregisterExternalTexture(_engine, textureID) == kSuccess;
 }
 
-- (void)releaseOnRenderThread:(id)object {
-  if (!object) {
+- (void)releaseRetainedObjectOnRenderThread:(void*)baton {
+  if (!baton) {
     return;
   }
-  // Transfer an owning +1 reference to the render-thread task's baton, then let
-  // the captureless callback drop it (dealloc) once the raster runner drains.
-  void* baton = (__bridge_retained void*)object;
   FlutterEngineResult result =
       _embedderAPI.PostRenderThreadTask(_engine, [](void* b) { CFBridgingRelease(b); }, baton);
   if (result != kSuccess) {

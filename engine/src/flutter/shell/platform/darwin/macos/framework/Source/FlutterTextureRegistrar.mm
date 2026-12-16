@@ -57,7 +57,8 @@
 }
 
 - (void)unregisterTexture:(int64_t)textureID {
-  bool success = [_flutterEngine unregisterTextureWithID:textureID];
+  FlutterEngine* engine = _flutterEngine;
+  bool success = [engine unregisterTextureWithID:textureID];
   if (success) {
     // Freeing the wrapper synchronously on this (platform) thread is a
     // use-after-free: ResolveTexture on the raster thread borrows a raw pointer
@@ -65,13 +66,16 @@
     // submitted frame may still be in flight. -unregisterTextureWithID: posts
     // the engine-side registry removal onto the raster task runner (a single
     // FIFO queue), so deferring the wrapper's release onto the same runner
-    // frees it strictly after that removal and any queued resolve. The block's
-    // strong capture keeps it alive until then.
-    os_unfair_lock_lock(&_texturesLock);
-    FlutterExternalTexture* wrapper = _textures[@(textureID)];
-    [_textures removeObjectForKey:@(textureID)];
-    os_unfair_lock_unlock(&_texturesLock);
-    [_flutterEngine releaseOnRenderThread:wrapper];
+    // frees it after that removal and any queued resolve. Drop any temporary
+    // ARC references before the raster runner can take the baton.
+    void* baton;
+    @autoreleasepool {
+      os_unfair_lock_lock(&_texturesLock);
+      baton = (__bridge_retained void*)_textures[@(textureID)];
+      [_textures removeObjectForKey:@(textureID)];
+      os_unfair_lock_unlock(&_texturesLock);
+    }
+    [engine releaseRetainedObjectOnRenderThread:baton];
   } else {
     NSLog(@"Unable to unregister texture with id: %lld.", textureID);
   }
