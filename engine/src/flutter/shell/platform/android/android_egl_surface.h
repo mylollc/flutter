@@ -5,14 +5,13 @@
 #ifndef FLUTTER_SHELL_PLATFORM_ANDROID_ANDROID_EGL_SURFACE_H_
 #define FLUTTER_SHELL_PLATFORM_ANDROID_ANDROID_EGL_SURFACE_H_
 
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
 #include <KHR/khrplatform.h>
 #include <optional>
 
 #include "flutter/display_list/geometry/dl_geometry_types.h"
 #include "flutter/fml/macros.h"
 #include "flutter/fml/time/time_point.h"
+#include "flutter/impeller/toolkit/egl/egl.h"
 #include "flutter/shell/platform/android/android_environment_gl.h"
 
 namespace flutter {
