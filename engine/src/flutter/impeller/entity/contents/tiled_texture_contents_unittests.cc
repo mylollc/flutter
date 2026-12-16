@@ -18,6 +18,34 @@ namespace testing {
 
 using EntityTest = EntityPlayground;
 
+TEST_P(EntityTest, FullTextureSnapshotsNormalizeTaggedInputs) {
+  TextureDescriptor desc;
+  desc.size = {16, 16};
+  desc.format = PixelFormat::kR8G8B8A8UNormInt;
+  desc.storage_mode = StorageMode::kDevicePrivate;
+  const auto rect = Rect::MakeSize(desc.size);
+  auto geometry = Geometry::MakeRect(rect);
+  for (auto space : {ColorSpace::kSRGB, ColorSpace::kLinearDisplayP3}) {
+    desc.color_space = space;
+    auto texture = GetContext()->GetResourceAllocator()->CreateTexture(desc);
+    ASSERT_TRUE(texture);
+    auto simple = TextureContents::MakeRect(rect);
+    simple->SetSourceRect(rect);
+    simple->SetTexture(texture);
+    TiledTextureContents tiled(geometry.get());
+    tiled.SetTexture(texture);
+    const Contents* variants[] = {simple.get(), &tiled};
+    for (const Contents* contents : variants) {
+      auto snapshot = contents->RenderToSnapshot(GetContentContext(), {}, {});
+      ASSERT_TRUE(snapshot);
+      ASSERT_TRUE(snapshot->texture);
+      EXPECT_EQ(snapshot->texture == texture, space == ColorSpace::kSRGB);
+      EXPECT_EQ(snapshot->texture->GetTextureDescriptor().color_space,
+                ColorSpace::kSRGB);
+    }
+  }
+}
+
 TEST_P(EntityTest, TiledTextureContentsRendersWithCorrectPipeline) {
   TextureDescriptor texture_desc;
   texture_desc.size = {100, 100};

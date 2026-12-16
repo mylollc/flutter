@@ -7,6 +7,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <atomic>
 
 #include "flutter/fml/logging.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.h"
@@ -19,10 +20,11 @@
   id<MTLCommandQueue> _commandQueue;
   CALayer* _containingLayer;
   __weak id<FlutterSurfaceManagerDelegate> _delegate;
-  BOOL _wideGamut;
+  // The platform thread selects the format and the raster thread allocates surfaces.
+  std::atomic<BOOL> _wideGamut;
 
   // Available (cached) back buffer surfaces. These will be cleared during
-  // present and replaced by current frong surfaces.
+  // present and replaced by current front surfaces.
   FlutterBackBufferCache* _backBufferCache;
 
   // Surfaces currently used to back visible layers.
@@ -42,7 +44,7 @@
 /**
  * Updates underlying CALayers with the contents of the surfaces to present.
  */
-- (void)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces;
+- (BOOL)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces;
 
 @end
 
@@ -126,21 +128,13 @@ static void UpdateContentSubLayers(CALayer* layer,
 
 - (void)setEnableWideGamut:(BOOL)enableWideGamut {
   FML_DCHECK([NSThread isMainThread]);
-  if (_wideGamut == enableWideGamut) {
+  if (_wideGamut.load() == enableWideGamut) {
     return;
   }
   _wideGamut = enableWideGamut;
 
-  // Flush cached surfaces since they have the wrong pixel format.
+  // Leave the current frame visible until its replacement can be committed.
   [_backBufferCache flush];
-
-  // Clear front surfaces — they will be replaced on the next present.
-  [_frontSurfaces removeAllObjects];
-  // Recreate the backing layers with the new format only on a gamut change.
-  for (CALayer* layer in _layers) {
-    [layer removeFromSuperlayer];
-  }
-  [_layers removeAllObjects];
 }
 
 - (FlutterBackBufferCache*)backBufferCache {
@@ -157,8 +151,10 @@ static void UpdateContentSubLayers(CALayer* layer,
 
 - (FlutterSurface*)surfaceForSize:(CGSize)size {
   FlutterSurface* surface = [_backBufferCache removeSurfaceForSize:size];
-  if (surface == nil) {
-    surface = [[FlutterSurface alloc] initWithSize:size device:_device enableWideGamut:_wideGamut];
+  // A screen change may race the cache lookup, before the platform thread flushes it.
+  BOOL wideGamut = _wideGamut.load();
+  if (surface == nil || surface.isWideGamut != wideGamut) {
+    surface = [[FlutterSurface alloc] initWithSize:size device:_device enableWideGamut:wideGamut];
   }
   return surface;
 }
@@ -174,19 +170,27 @@ static void UpdateContentSubLayers(CALayer* layer,
   return [_enableSurfaceDebugInfo boolValue];
 }
 
-- (void)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces {
+- (BOOL)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces {
   FML_DCHECK([NSThread isMainThread]);
 
-  // Check if incoming surfaces match current wide gamut mode.
-  // If not, discard them by returning early - they will be released.
+  // A frame that was in flight during a screen change can have one or more stale surfaces.
+  BOOL wideGamut = _wideGamut.load();
   for (FlutterSurfacePresentInfo* info in surfaces) {
-    if (info.surface.isWideGamut != _wideGamut) {
-      return;
+    if (info.surface.isWideGamut != wideGamut) {
+      return NO;
     }
   }
 
-  // Release all unused back buffer surfaces and replace them with front surfaces.
-  [_backBufferCache returnSurfaces:_frontSurfaces];
+  // All surfaces in a committed frame share a format. Replace incompatible layers in
+  // this same transaction and never put their old front buffers back into the cache.
+  if (_frontSurfaces.count > 0 && _frontSurfaces.firstObject.isWideGamut != wideGamut) {
+    for (CALayer* layer in _layers) {
+      [layer removeFromSuperlayer];
+    }
+    [_layers removeAllObjects];
+  } else {
+    [_backBufferCache returnSurfaces:_frontSurfaces];
+  }
 
   // Front surfaces will be replaced by currently presented surfaces.
   [_frontSurfaces removeAllObjects];
@@ -201,7 +205,7 @@ static void UpdateContentSubLayers(CALayer* layer,
   }
   while (_layers.count < _frontSurfaces.count) {
     CALayer* layer = [CALayer layer];
-    if (_wideGamut) {
+    if (wideGamut) {
       layer.contentsFormat = kCAContentsFormatRGBA16Float;
       if (@available(macOS 14.0, *)) {
         layer.wantsExtendedDynamicRangeContent = YES;
@@ -243,6 +247,7 @@ static void UpdateContentSubLayers(CALayer* layer,
     }
     _infoLayer.string = [NSString stringWithFormat:@"Surface count: %li", _layers.count];
   }
+  return YES;
 }
 
 static CGSize GetRequiredFrameSize(NSArray<FlutterSurfacePresentInfo*>* surfaces) {
@@ -286,8 +291,8 @@ static CGSize GetRequiredFrameSize(NSArray<FlutterSurfacePresentInfo*>* surfaces
                _lastPresentationTime = presentationTime;
                [CATransaction begin];
                [CATransaction setDisableActions:YES];
-               [self commit:surfaces];
-               if (notify != nil) {
+               // Only update platform views when their corresponding Flutter layers are visible.
+               if ([self commit:surfaces] && notify != nil) {
                  notify();
                }
                [CATransaction commit];

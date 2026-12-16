@@ -1119,6 +1119,8 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
 
 - (void)updateDisplayConfig:(NSNotification*)notification {
   [self updateDisplayConfig];
+  // A display's HDR capability can change without the window moving to a different screen.
+  [self windowDidChangeScreen:notification];
 }
 
 - (NSArray<NSScreen*>*)screens {
@@ -1200,6 +1202,8 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
   }
   NSAssert([self viewControllerForIdentifier:viewController.viewIdentifier] == viewController,
            @"The provided view controller is not attached to this engine.");
+  // Select the new format before the metrics event can schedule a frame, including at startup.
+  [viewController updateWideGamutForScreen];
   FlutterView* view = viewController.flutterView;
   CGRect scaledBounds = [view convertRectToBacking:view.bounds];
   CGSize scaledSize = scaledBounds.size;
@@ -1547,7 +1551,6 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
   FlutterViewController* nextViewController;
   while ((nextViewController = [viewControllerEnumerator nextObject])) {
     [self updateWindowMetricsForViewController:nextViewController];
-    [nextViewController updateWideGamutForScreen];
   }
 }
 

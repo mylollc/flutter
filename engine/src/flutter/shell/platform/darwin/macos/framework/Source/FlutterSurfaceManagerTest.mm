@@ -484,6 +484,48 @@ TEST(FlutterSurfaceManager, DynamicSwitchFromWideToStandardGamut) {
   texture2.destruction_callback(texture2.user_data);
 }
 
+TEST(FlutterSurfaceManager, DisplaySwitchKeepsFrontFrameUntilMatchingPresentation) {
+  TestView* testView = [[TestView alloc] init];
+  FlutterSurfaceManager* manager = CreateSurfaceManager(testView);
+  CGSize size = CGSizeMake(100, 50);
+  auto initial = [manager surfaceForSize:size];
+  [manager presentSurfaces:@[ CreatePresentInfo(initial) ] atTime:0 notify:nil];
+
+  for (BOOL wideGamut : {YES, NO}) {
+    auto next = [manager surfaceForSize:size];
+    auto oldSurface = [manager surfaceForSize:size];
+    [manager presentSurfaces:@[ CreatePresentInfo(next) ] atTime:0 notify:nil];
+    ASSERT_EQ(manager.backBufferCache.count, 1ul);
+    auto visibleLayer = manager.layers.firstObject;
+
+    // A frame with an overlay from the previous screen cannot be committed.
+    [manager setEnableWideGamut:wideGamut];
+    EXPECT_EQ(manager.backBufferCache.count, 0ul);
+    EXPECT_EQ(visibleLayer.superlayer, testView.layer);
+    auto newSurface = [manager surfaceForSize:size];
+    EXPECT_EQ(newSurface.isWideGamut, wideGamut);
+    __block BOOL notified = NO;
+    dispatch_block_t notify = ^{
+      notified = YES;
+    };
+    [manager presentSurfaces:@[ CreatePresentInfo(newSurface), CreatePresentInfo(oldSurface) ]
+                      atTime:0
+                      notify:notify];
+    EXPECT_FALSE(notified);
+    EXPECT_EQ(manager.frontSurfaces.firstObject, next);
+    EXPECT_EQ(visibleLayer.superlayer, testView.layer);
+
+    [manager presentSurfaces:@[ CreatePresentInfo(newSurface) ] atTime:0 notify:notify];
+    EXPECT_TRUE(notified);
+    EXPECT_EQ(manager.frontSurfaces.firstObject, newSurface);
+    EXPECT_EQ(visibleLayer.superlayer, nil);
+    EXPECT_EQ(manager.layers.firstObject.superlayer, testView.layer);
+    NSString* format = manager.layers.firstObject.contentsFormat;
+    EXPECT_EQ([format isEqualToString:kCAContentsFormatRGBA16Float], wideGamut);
+    EXPECT_EQ(manager.backBufferCache.count, 0ul);
+  }
+}
+
 TEST(FlutterSurfaceManager, DynamicSwitchNoOpWhenSameValue) {
   TestView* testView = [[TestView alloc] init];
   FlutterSurfaceManager* surfaceManager = CreateSurfaceManager(testView, /*enableWideGamut=*/YES);

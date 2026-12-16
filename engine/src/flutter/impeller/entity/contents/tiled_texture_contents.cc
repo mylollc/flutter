@@ -236,7 +236,10 @@ std::optional<Snapshot> TiledTextureContents::RenderToSnapshot(
     return std::nullopt;
   }
   std::optional<Rect> geometry_coverage = GetGeometry()->GetCoverage({});
-  if (GetInverseEffectTransform().IsIdentity() &&
+  // A direct snapshot must already contain the colors a draw would emit.
+  if (!color_filter_ &&
+      texture_->GetTextureDescriptor().color_space == ColorSpace::kSRGB &&
+      GetInverseEffectTransform().IsIdentity() &&
       GetGeometry()->IsAxisAlignedRect() &&
       (!geometry_coverage.has_value() ||
        Rect::MakeSize(texture_->GetSize())
