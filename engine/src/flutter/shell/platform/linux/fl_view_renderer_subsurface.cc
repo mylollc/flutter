@@ -53,6 +53,12 @@ struct _FlViewRendererSubsurface {
   // The scale egl was created for.
   gint egl_scale;
 
+  // Opt-in F16 presenter. Shares this renderer's subsurface and resize
+  // lifecycle, replacing only the EGL window and composition pass.
+  gboolean hdr_requested;
+  gboolean hdr_first_frame_posted;
+  FlCompositorHDR* hdr;
+
   // Combines layers into a frame.
   FlCompositorOpenGL* compositor;
 
@@ -205,6 +211,10 @@ static void clear_subsurface(FlViewRendererSubsurface* self) {
     return;
   }
 
+  if (self->hdr != nullptr) {
+    fl_compositor_hdr_set_subsurface(self->hdr, nullptr);
+  }
+
   // Destroy in case the raster thread still holds the object.
   fl_subsurface_destroy(self->subsurface);
   g_clear_object(&self->subsurface);
@@ -225,6 +235,9 @@ static void create_subsurface(FlViewRendererSubsurface* self,
   self->subsurface =
       fl_wayland_display_create_subsurface(wayland_display, parent_surface);
   update_subsurface_position(self);
+  if (self->hdr != nullptr) {
+    fl_compositor_hdr_set_subsurface(self->hdr, self->subsurface);
+  }
 
   // A new subsurface is synchronized with its parent, which holds back every
   // frame until the parent (GTK) surface is redrawn and committed. A view sized
@@ -351,6 +364,13 @@ static void fl_view_renderer_subsurface_realize(GtkWidget* widget) {
   // Create a subsurface on the toplevel's surface. This asks for a frame, as
   // any rendered before this point were dropped.
   update_parent_surface(self);
+
+  // Select the presentation format before the implicit view starts its
+  // engine. Do not switch formats on a subsequent hide/show or remap.
+  if (self->hdr_requested && self->subsurface != nullptr) {
+    self->hdr =
+        fl_compositor_hdr_new(self->engine, gdk_display, self->subsurface);
+  }
 }
 
 // Implements GtkWidget::unrealize.
@@ -365,6 +385,8 @@ static void fl_view_renderer_subsurface_unrealize(GtkWidget* widget) {
   g_mutex_lock(&self->frame_mutex);
   g_clear_object(&self->compositor);
   clear_subsurface(self);
+  g_clear_object(&self->hdr);
+  self->hdr_first_frame_posted = FALSE;
   self->parent_surface = nullptr;
   self->parent_surface_id = 0;
   g_mutex_unlock(&self->frame_mutex);
@@ -474,6 +496,9 @@ static void fl_view_renderer_subsurface_present_layers(
   if (layers_count > 0) {
     width = layers[0]->size.width;
     height = layers[0]->size.height;
+  } else if (self->hdr != nullptr) {
+    width = self->presented_width;
+    height = self->presented_height;
   } else if (self->framebuffer != nullptr) {
     // A frame with nothing to rasterize, e.g. everything painted was fully
     // transparent, has no layers and so no size. Keep the current size and
@@ -486,6 +511,26 @@ static void fl_view_renderer_subsurface_present_layers(
     // thread is still notified below so the window is shown.
     width = 0;
     height = 0;
+  }
+
+  if (self->hdr != nullptr) {
+    // The DMA-BUF draw uses the raster context directly. There is no EGL
+    // window swap or GPU wait, so the surface cannot be replaced mid-commit.
+    const gboolean presented = fl_compositor_hdr_present_layers(
+        self->hdr, layers, layers_count, self->subsurface_scale);
+    if (presented) {
+      self->presented_width = width;
+      self->presented_height = height;
+      // An implicit view only needs one GTK first-frame notification. Keep
+      // subsequent animation frames off the GTK event loop.
+      if (!self->hdr_first_frame_posted || self->sized_to_content) {
+        self->hdr_first_frame_posted = TRUE;
+        g_idle_add(frame_presented_cb, g_object_ref(self));
+      }
+      fl_task_runner_stop_wait(self->task_runner);
+    }
+    g_mutex_unlock(&self->frame_mutex);
+    return;
   }
 
   if (width > 0 && height > 0) {
@@ -605,6 +650,7 @@ static void fl_view_renderer_subsurface_finalize(GObject* object) {
   // presenting.
   g_clear_object(&self->compositor);
   g_clear_object(&self->framebuffer);
+  g_clear_object(&self->hdr);
   g_clear_object(&self->egl);
 
   G_OBJECT_CLASS(fl_view_renderer_subsurface_parent_class)->finalize(object);
@@ -649,4 +695,18 @@ FlViewRendererSubsurface* fl_view_renderer_subsurface_new(
   self->engine = FL_ENGINE(g_object_ref(engine));
   self->sized_to_content = sized_to_content;
   return self;
+}
+
+void fl_view_renderer_subsurface_set_hdr_enabled(
+    FlViewRendererSubsurface* self,
+    gboolean enabled) {
+  g_return_if_fail(FL_IS_VIEW_RENDERER_SUBSURFACE(self));
+  g_return_if_fail(!gtk_widget_get_realized(GTK_WIDGET(self)));
+  self->hdr_requested = enabled;
+}
+
+FlCompositorHDR* fl_view_renderer_subsurface_get_hdr(
+    FlViewRendererSubsurface* self) {
+  g_return_val_if_fail(FL_IS_VIEW_RENDERER_SUBSURFACE(self), nullptr);
+  return self->hdr;
 }

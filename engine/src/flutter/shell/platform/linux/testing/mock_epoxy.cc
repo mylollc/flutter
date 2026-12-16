@@ -74,6 +74,11 @@ MockEpoxy::MockEpoxy() {
   ON_CALL(*this, eglClientWaitSyncKHR)
       .WillByDefault(::testing::Return(EGL_CONDITION_SATISFIED_KHR));
   ON_CALL(*this, eglWaitSyncKHR).WillByDefault(::testing::Return(EGL_TRUE));
+  // Default to a valid current context so tests that exercise GL resource
+  // creation/teardown behave as if a context is bound. Individual tests can
+  // override this (e.g. Return(EGL_NO_CONTEXT)) to simulate a lost context.
+  ON_CALL(*this, eglGetCurrentContext)
+      .WillByDefault(::testing::Return(&mock_context));
 }
 
 MockEpoxy::~MockEpoxy() {
@@ -165,6 +170,9 @@ EGLContext _eglCreateContext(EGLDisplay dpy,
 }
 
 EGLContext _eglGetCurrentContext() {
+  if (mock) {
+    return mock->eglGetCurrentContext();
+  }
   return &mock_context;
 }
 

@@ -4,6 +4,7 @@
 
 #include "fl_compositor_opengl_shader.h"
 
+#include <epoxy/egl.h>
 #include <epoxy/gl.h>
 
 // Vertex shader to draw Flutter window contents.
@@ -144,7 +145,8 @@ static void fl_compositor_opengl_shader_dispose(GObject* object) {
   FlCompositorOpenGLShader* self = FL_COMPOSITOR_OPENGL_SHADER(object);
 
   if (self->opengl_manager != nullptr) {
-    if (fl_opengl_manager_make_platform_current(self->opengl_manager)) {
+    if (fl_opengl_manager_make_platform_current(self->opengl_manager) &&
+        eglGetCurrentContext() != EGL_NO_CONTEXT) {
       if (self->program != 0) {
         glDeleteProgram(self->program);
       }

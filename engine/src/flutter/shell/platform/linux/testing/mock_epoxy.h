@@ -24,6 +24,7 @@ class MockEpoxy {
               (EGLDisplay dpy, const char* extension));
   MOCK_METHOD(bool, epoxy_is_desktop_gl, ());
   MOCK_METHOD(int, epoxy_gl_version, ());
+  MOCK_METHOD(EGLContext, eglGetCurrentContext, ());
   MOCK_METHOD(EGLSyncKHR,
               eglCreateSyncKHR,
               (EGLDisplay dpy, EGLenum type, const EGLint* attrib_list));

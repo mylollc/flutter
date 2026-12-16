@@ -12,6 +12,7 @@
 #include "impeller/entity/entity_playground.h"
 #include "impeller/renderer/blit_pass.h"
 #include "impeller/renderer/command_queue.h"
+#include "impeller/renderer/render_pass.h"
 #include "third_party/googletest/googletest/include/gtest/gtest.h"
 
 namespace impeller {

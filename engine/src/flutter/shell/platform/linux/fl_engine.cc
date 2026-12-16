@@ -107,6 +107,11 @@ struct _FlEngine {
   FlEnginePlatformMessageHandler platform_message_handler;
   gpointer platform_message_handler_data;
   GDestroyNotify platform_message_handler_destroy_notify;
+
+  // The Linux F16 texture API needs Skia even when the display is SDR.
+  // Only the implicit view that opted in may get F16 backing stores.
+  gboolean hdr_requested;
+  gboolean f16_backing_stores;
 };
 
 G_DEFINE_QUARK(fl_engine_error_quark, fl_engine_error)
@@ -289,14 +294,19 @@ static bool create_opengl_backing_store(
 
   GLint general_format = GL_RGBA;
   GLint sized_format = GL_RGBA8;
-  if (epoxy_has_gl_extension("GL_EXT_texture_format_BGRA8888")) {
+  if (self->f16_backing_stores &&
+      config->view_id == flutter::kFlutterImplicitViewId) {
+    general_format = GL_RGBA16F;
+    sized_format = GL_RGBA16F;
+  } else if (epoxy_has_gl_extension("GL_EXT_texture_format_BGRA8888")) {
     general_format = GL_BGRA_EXT;
     sized_format = GL_BGRA8_EXT;
   }
 
   FlFramebuffer* framebuffer = fl_framebuffer_new_multisample(
       general_format, config->size.width, config->size.height,
-      fl_dart_project_get_enable_impeller(self->project));
+      !self->hdr_requested &&
+          fl_dart_project_get_enable_impeller(self->project));
   if (!framebuffer) {
     g_warning("Failed to create backing store");
     return false;
@@ -753,6 +763,13 @@ FlOpenGLManager* fl_engine_get_opengl_manager(FlEngine* self) {
   return self->opengl_manager;
 }
 
+void fl_engine_request_hdr(FlEngine* self, gboolean f16_backing_stores) {
+  g_return_if_fail(FL_IS_ENGINE(self));
+  g_return_if_fail(self->engine == nullptr);
+  self->hdr_requested = TRUE;
+  self->f16_backing_stores = f16_backing_stores;
+}
+
 FlDisplayMonitor* fl_engine_get_display_monitor(FlEngine* self) {
   g_return_val_if_fail(FL_IS_ENGINE(self), nullptr);
   return self->display_monitor;
@@ -834,12 +851,21 @@ gboolean fl_engine_start(FlEngine* self, GError** error) {
       g_ptr_array_new_with_free_func(g_free);
   g_ptr_array_insert(command_line_args, 0, g_strdup("flutter"));
   for (const auto& env_switch : env_switches) {
+    // The Impeller GLES framebuffer path requires an 8-bit store. Use
+    // Skia for HDR clients so Wayland can present linear F16 directly.
+    if (self->hdr_requested &&
+        (env_switch == "--enable-impeller" ||
+         env_switch.rfind("--enable-impeller=", 0) == 0)) {
+      continue;
+    }
     g_ptr_array_add(command_line_args, g_strdup(env_switch.c_str()));
   }
   // Linux (and other desktop platforms) always uses SDFs.
   g_ptr_array_add(command_line_args, g_strdup("--impeller-use-sdfs"));
 
-  if (enable_impeller && !has_enable_impeller) {
+  if (self->hdr_requested) {
+    g_ptr_array_add(command_line_args, g_strdup("--enable-impeller=false"));
+  } else if (enable_impeller && !has_enable_impeller) {
     g_ptr_array_add(command_line_args, g_strdup("--enable-impeller"));
   }
 

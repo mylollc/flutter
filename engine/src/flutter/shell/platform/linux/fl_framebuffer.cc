@@ -4,6 +4,7 @@
 
 #include "fl_framebuffer.h"
 
+#include <epoxy/egl.h>
 #include <epoxy/gl.h>
 
 struct _FlFramebuffer {
@@ -33,6 +34,12 @@ G_DEFINE_TYPE(FlFramebuffer, fl_framebuffer, G_TYPE_OBJECT)
 static void fl_framebuffer_dispose(GObject* object) {
   FlFramebuffer* self = FL_FRAMEBUFFER(object);
 
+  // Window teardown can release the EGL context before the last frame.
+  // Without a current context epoxy can abort while resolving GL deletes.
+  if (eglGetCurrentContext() == EGL_NO_CONTEXT) {
+    G_OBJECT_CLASS(fl_framebuffer_parent_class)->dispose(object);
+    return;
+  }
   if (self->framebuffer_id != 0) {
     glDeleteFramebuffers(1, &self->framebuffer_id);
     self->framebuffer_id = 0;
@@ -80,8 +87,11 @@ static GLuint create_texture(GLint format, size_t width, size_t height) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format,
-               GL_UNSIGNED_BYTE, nullptr);
+  // Sized GL_RGBA16F is an internal format only. Its transfer format is RGBA.
+  const bool f16 = format == GL_RGBA16F;
+  glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0,
+               f16 ? GL_RGBA : format, f16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
+               nullptr);
   glBindTexture(GL_TEXTURE_2D, 0);
   return texture_id;
 }

@@ -70,9 +70,18 @@ struct _FlView {
   gboolean sized_to_content;
 
   GCancellable* cancellable;
+
+  // HDR presentation was requested with fl_view_set_hdr_enabled before
+  // realize. Off by default: the HDR compositor switches the whole view to
+  // F16 backing stores (double the backing-store memory), which only pays
+  // off for applications that actually render HDR content.
+  gboolean hdr_enabled;
+  // Application texture providers can query these from the raster thread.
+  gint hdr_active;
+  gint headroom_milli;
 };
 
-enum { SIGNAL_FIRST_FRAME, LAST_SIGNAL };
+enum { SIGNAL_FIRST_FRAME, SIGNAL_DISPLAY_HEADROOM_CHANGED, LAST_SIGNAL };
 
 static guint fl_view_signals[LAST_SIGNAL];
 
@@ -505,10 +514,33 @@ static void gesture_zoom_end_cb(FlView* self) {
   fl_scrolling_manager_handle_zoom_end(self->scrolling_manager);
 }
 
+static void compositor_headroom_changed_cb(FlView* self, FlCompositorHDR* hdr) {
+  g_atomic_int_set(&self->headroom_milli,
+                   fl_compositor_hdr_get_headroom_milli(hdr));
+  g_signal_emit(self, fl_view_signals[SIGNAL_DISPLAY_HEADROOM_CHANGED], 0);
+}
+
 static void realize_cb(FlView* self) {
   if (self->view_id != flutter::kFlutterImplicitViewId) {
     setup_cursor(self);
     return;
+  }
+
+  if (self->hdr_enabled) {
+    FlCompositorHDR* hdr =
+        FL_IS_VIEW_RENDERER_SUBSURFACE(self->renderer)
+            ? fl_view_renderer_subsurface_get_hdr(
+                  FL_VIEW_RENDERER_SUBSURFACE(self->renderer))
+            : nullptr;
+    if (hdr != nullptr) {
+      g_atomic_int_set(&self->headroom_milli,
+                       fl_compositor_hdr_get_headroom_milli(hdr));
+      g_atomic_int_set(&self->hdr_active, TRUE);
+      g_signal_connect_object(hdr, "headroom-changed",
+                              G_CALLBACK(compositor_headroom_changed_cb), self,
+                              G_CONNECT_SWAPPED);
+    }
+    fl_engine_request_hdr(self->engine, hdr != nullptr);
   }
 
   GtkWidget* toplevel_window = gtk_widget_get_toplevel(GTK_WIDGET(self));
@@ -672,6 +704,14 @@ static void fl_view_class_init(FlViewClass* klass) {
       g_signal_new("first-frame", fl_view_get_type(), G_SIGNAL_RUN_LAST, 0,
                    NULL, NULL, NULL, G_TYPE_NONE, 0);
 
+  // Emitted on the main thread when fl_view_get_display_headroom's value
+  // changes (HDR toggled on the output, window moved between displays).
+  // Never emitted on the stock compositor path, where headroom is fixed at
+  // 1.0 — consumers detect availability with g_signal_lookup.
+  fl_view_signals[SIGNAL_DISPLAY_HEADROOM_CHANGED] =
+      g_signal_new("display-headroom-changed", fl_view_get_type(),
+                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+
   gtk_widget_class_set_accessible_type(GTK_WIDGET_CLASS(klass),
                                        fl_socket_accessible_get_type());
 }
@@ -724,6 +764,7 @@ static void setup_engine(FlView* self) {
 
 static void fl_view_init(FlView* self) {
   self->cancellable = g_cancellable_new();
+  self->headroom_milli = 1000;
 
   gtk_widget_set_can_focus(GTK_WIDGET(self), TRUE);
 
@@ -838,6 +879,30 @@ G_MODULE_EXPORT void fl_view_set_background_color(FlView* self,
                                                   const GdkRGBA* color) {
   g_return_if_fail(FL_IS_VIEW(self));
   fl_view_renderer_set_background_color(self->renderer, color);
+}
+
+G_MODULE_EXPORT void fl_view_set_hdr_enabled(FlView* self, gboolean enable) {
+  g_return_if_fail(FL_IS_VIEW(self));
+  if (gtk_widget_get_realized(GTK_WIDGET(self)) ||
+      self->view_id != flutter::kFlutterImplicitViewId) {
+    g_warning("fl_view_set_hdr_enabled requires an unrealized implicit view");
+    return;
+  }
+  self->hdr_enabled = enable;
+  if (FL_IS_VIEW_RENDERER_SUBSURFACE(self->renderer)) {
+    fl_view_renderer_subsurface_set_hdr_enabled(
+        FL_VIEW_RENDERER_SUBSURFACE(self->renderer), enable);
+  }
+}
+
+G_MODULE_EXPORT double fl_view_get_display_headroom(FlView* self) {
+  g_return_val_if_fail(FL_IS_VIEW(self), 1.0);
+  return g_atomic_int_get(&self->headroom_milli) / 1000.0;
+}
+
+G_MODULE_EXPORT gboolean fl_view_get_hdr_active(FlView* self) {
+  g_return_val_if_fail(FL_IS_VIEW(self), FALSE);
+  return g_atomic_int_get(&self->hdr_active);
 }
 
 FlViewAccessible* fl_view_get_accessible(FlView* self) {

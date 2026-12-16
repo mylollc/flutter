@@ -23,6 +23,10 @@ _pkg_configs = [
     package = "epoxy"
   },
   {
+    name = "gbm"
+    package = "gbm"
+  },
+  {
     name = "wayland_client"
     package = "wayland-client"
   },

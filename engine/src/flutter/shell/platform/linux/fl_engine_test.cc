@@ -1080,18 +1080,30 @@ TEST_F(FlEngineTest, EnableFlutterGpu) {
 
 namespace {
 
-// Helper to start the engine with Impeller enabled, create an OpenGL backing
-// store, verify its target and texture presence, and collect it.
+// Start with Impeller requested by the project and verify the actual
+// backing store. An HDR request must select Skia before startup.
 void test_impeller_backing_store(FlEngine* engine,
                                  FlDartProject* project,
                                  uint32_t expected_target,
-                                 bool expect_texture) {
+                                 bool expect_texture,
+                                 bool expect_skia = false,
+                                 FlutterViewId view_id = 0) {
   FlutterCompositor compositor = {};
   fl_engine_get_embedder_api(engine)->Initialize = MOCK_ENGINE_PROC(
-      Initialize,
-      ([&compositor](size_t version, const FlutterRendererConfig* config,
-                     const FlutterProjectArgs* args, void* user_data,
-                     FLUTTER_API_SYMBOL(FlutterEngine)* engine_out) {
+      Initialize, ([&compositor, expect_skia](
+                       size_t version, const FlutterRendererConfig* config,
+                       const FlutterProjectArgs* args, void* user_data,
+                       FLUTTER_API_SYMBOL(FlutterEngine) * engine_out) {
+        if (expect_skia) {
+          bool disabled = false;
+          for (int i = 0; i < args->command_line_argc; i++) {
+            auto arg = args->command_line_argv[i];
+            EXPECT_STRNE(arg, "--enable-impeller");
+            EXPECT_STRNE(arg, "--enable-impeller=true");
+            disabled |= strcmp(arg, "--enable-impeller=false") == 0;
+          }
+          EXPECT_TRUE(disabled);
+        }
         if (args->compositor != nullptr) {
           compositor = *args->compositor;
         }
@@ -1110,6 +1122,7 @@ void test_impeller_backing_store(FlEngine* engine,
   FlutterBackingStoreConfig config = {
       .struct_size = sizeof(FlutterBackingStoreConfig),
       .size = {.width = 800.0, .height = 600.0},
+      .view_id = view_id,
   };
   FlutterBackingStore backing_store = {};
   EXPECT_TRUE(compositor.create_backing_store_callback(&config, &backing_store,
@@ -1132,6 +1145,30 @@ void test_impeller_backing_store(FlEngine* engine,
 }
 
 }  // namespace
+
+TEST_F(FlEngineTest, HdrBackingStoreUsesF16Texture) {
+  ::testing::NiceMock<flutter::testing::MockEpoxy> epoxy;
+  EXPECT_CALL(epoxy, glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 800, 600, 0,
+                                  GL_RGBA, GL_HALF_FLOAT, nullptr));
+  fl_engine_request_hdr(engine, TRUE);
+  test_impeller_backing_store(engine, project, GL_RGBA16F,
+                              /*expect_texture=*/true, /*expect_skia=*/true);
+}
+
+TEST_F(FlEngineTest, HdrFallbackUsesEightBitBackingStore) {
+  ::testing::NiceMock<flutter::testing::MockEpoxy> epoxy;
+  fl_engine_request_hdr(engine, FALSE);
+  test_impeller_backing_store(engine, project, GL_RGBA8,
+                              /*expect_texture=*/true, /*expect_skia=*/true);
+}
+
+TEST_F(FlEngineTest, HdrRequestIsScopedToImplicitView) {
+  ::testing::NiceMock<flutter::testing::MockEpoxy> epoxy;
+  fl_engine_request_hdr(engine, TRUE);
+  test_impeller_backing_store(engine, project, GL_RGBA8,
+                              /*expect_texture=*/true, /*expect_skia=*/true,
+                              /*view_id=*/1);
+}
 
 TEST_F(FlEngineTest, CreateOpenGLBackingStoreWithImpellerMSAA) {
   ::testing::NiceMock<flutter::testing::MockEpoxy> epoxy;

@@ -82,6 +82,16 @@ FlutterRendererType fl_engine_get_renderer_type(FlEngine* engine);
 FlOpenGLManager* fl_engine_get_opengl_manager(FlEngine* engine);
 
 /**
+ * fl_engine_request_hdr:
+ * @engine: an #FlEngine.
+ * @f16_backing_stores: %TRUE if the implicit view has an HDR presenter.
+ *
+ * Select Skia for an application using F16 textures and request F16 backing
+ * stores for HDR presentation. Called before starting the engine.
+ */
+void fl_engine_request_hdr(FlEngine* engine, gboolean f16_backing_stores);
+
+/**
  * fl_engine_get_display_monitor:
  * @engine: an #FlEngine.
  *

@@ -121,6 +121,11 @@ TEST_F(FlScrollingManagerTest, DiscreteScrolling) {
             1000lu);  // Milliseconds -> Microseconds
   EXPECT_EQ(pointer_events[0].scroll_delta_x, 53 * 1.0);
   EXPECT_EQ(pointer_events[0].scroll_delta_y, 53 * 2.0);
+
+  // Zero-delta boundaries on a non-touchpad must not become mouse moves.
+  event->delta_x = event->delta_y = 0.0;
+  fl_scrolling_manager_handle_scroll_event(manager, event, 1.0);
+  EXPECT_EQ(pointer_events.size(), 1u);
 }
 
 TEST_F(FlScrollingManagerTest, Panning) {
