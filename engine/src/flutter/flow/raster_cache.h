@@ -10,6 +10,7 @@
 #include <memory>
 #include <unordered_map>
 
+#include "flutter/common/constants.h"
 #include "flutter/display_list/dl_canvas.h"
 #include "flutter/display_list/geometry/dl_geometry_conversions.h"
 #include "flutter/flow/raster_cache_key.h"
@@ -18,6 +19,7 @@
 #include "flutter/fml/memory/weak_ptr.h"
 #include "flutter/fml/trace_event.h"
 #include "third_party/skia/include/core/SkColorType.h"
+#include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkMatrix.h"
 #include "third_party/skia/include/core/SkRect.h"
 
@@ -167,7 +169,12 @@ class RasterCache {
 
   bool HasEntry(const RasterCacheKeyID& id, const SkMatrix&) const;
 
-  void BeginFrame();
+  // Preroll, eviction and drawing run once per Flutter view. A display list
+  // shared between windows can have a different destination in each.
+  void BeginFrame(int64_t view_id = kFlutterImplicitViewId,
+                  const DlCanvas* canvas = nullptr);
+
+  void CollectView(int64_t view_id);
 
   void EvictUnusedCacheEntries();
 
@@ -178,6 +185,7 @@ class RasterCache {
   const RasterCacheMetrics& picture_metrics() const { return picture_metrics_; }
   const RasterCacheMetrics& layer_metrics() const { return layer_metrics_; }
 
+  // Entry counts refer to the active view. Byte estimates include all views.
   size_t GetCachedEntriesCount() const;
 
   /**
@@ -261,6 +269,13 @@ class RasterCache {
     std::unique_ptr<RasterCacheResult> image;
   };
 
+  struct ViewCache {
+    SkColorInfo color_info;
+    RasterCacheKey::Map<Entry> entries;
+  };
+
+  size_t EstimateCacheByteSize(RasterCacheKeyKind kind) const;
+
   void UpdateMetrics();
 
   RasterCacheMetrics& GetMetricsForKind(RasterCacheKeyKind kind);
@@ -270,7 +285,11 @@ class RasterCache {
   mutable size_t display_list_cached_this_frame_ = 0;
   RasterCacheMetrics layer_metrics_;
   RasterCacheMetrics picture_metrics_;
-  mutable RasterCacheKey::Map<Entry> cache_;
+  // Keep the common single-window path free of view map lookups. References
+  // to additional views remain valid across unordered_map rehashes.
+  ViewCache implicit_view_;
+  std::unordered_map<int64_t, ViewCache> additional_views_;
+  ViewCache* active_view_ = &implicit_view_;
   bool checkerboard_images_ = false;
 
   void TraceStatsToTimeline() const;

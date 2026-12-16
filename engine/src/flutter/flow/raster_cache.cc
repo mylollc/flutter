@@ -134,7 +134,7 @@ bool RasterCache::UpdateCacheEntry(
     const std::function<void(DlCanvas*)>& render_function,
     sk_sp<const DlRTree> rtree) const {
   RasterCacheKey key = RasterCacheKey(id, raster_cache_context.matrix);
-  Entry& entry = cache_[key];
+  Entry& entry = active_view_->entries[key];
   if (!entry.image) {
     void (*func)(DlCanvas*, const DlRect& rect) = DrawCheckerboard;
     entry.image = Rasterize(raster_cache_context, std::move(rtree),
@@ -158,7 +158,7 @@ RasterCache::CacheInfo RasterCache::MarkSeen(const RasterCacheKeyID& id,
                                              const SkMatrix& matrix,
                                              bool visible) const {
   RasterCacheKey key = RasterCacheKey(id, matrix);
-  Entry& entry = cache_[key];
+  Entry& entry = active_view_->entries[key];
   entry.encountered_this_frame = true;
   entry.visible_this_frame = visible;
   if (visible || entry.accesses_since_visible > 0) {
@@ -170,8 +170,8 @@ RasterCache::CacheInfo RasterCache::MarkSeen(const RasterCacheKeyID& id,
 int RasterCache::GetAccessCount(const RasterCacheKeyID& id,
                                 const SkMatrix& matrix) const {
   RasterCacheKey key = RasterCacheKey(id, matrix);
-  auto entry = cache_.find(key);
-  if (entry != cache_.cend()) {
+  auto entry = active_view_->entries.find(key);
+  if (entry != active_view_->entries.cend()) {
     return entry->second.accesses_since_visible;
   }
   return -1;
@@ -180,18 +180,16 @@ int RasterCache::GetAccessCount(const RasterCacheKeyID& id,
 bool RasterCache::HasEntry(const RasterCacheKeyID& id,
                            const SkMatrix& matrix) const {
   RasterCacheKey key = RasterCacheKey(id, matrix);
-  if (cache_.find(key) != cache_.cend()) {
-    return true;
-  }
-  return false;
+  return active_view_->entries.find(key) != active_view_->entries.cend();
 }
 
 bool RasterCache::Draw(const RasterCacheKeyID& id,
                        DlCanvas& canvas,
                        const DlPaint* paint,
                        bool preserve_rtree) const {
-  auto it = cache_.find(RasterCacheKey(id, ToSkMatrix(canvas.GetMatrix())));
-  if (it == cache_.end()) {
+  auto& entries = active_view_->entries;
+  auto it = entries.find(RasterCacheKey(id, ToSkMatrix(canvas.GetMatrix())));
+  if (it == entries.end()) {
     return false;
   }
 
@@ -205,18 +203,43 @@ bool RasterCache::Draw(const RasterCacheKeyID& id,
   return false;
 }
 
-void RasterCache::BeginFrame() {
+void RasterCache::CollectView(int64_t view_id) {
+  if (view_id == kFlutterImplicitViewId) {
+    implicit_view_.entries.clear();
+    return;
+  }
+  auto it = additional_views_.find(view_id);
+  if (it != additional_views_.end()) {
+    if (active_view_ == &it->second) {
+      active_view_ = &implicit_view_;
+    }
+    additional_views_.erase(it);
+  }
+}
+
+void RasterCache::BeginFrame(int64_t view_id, const DlCanvas* canvas) {
+  active_view_ = view_id == kFlutterImplicitViewId ? &implicit_view_
+                                                   : &additional_views_[view_id];
+  // A recording canvas can learn its real destination only after the first
+  // submission. Invalidate provisional N32 images before preroll can reuse
+  // them for an F16 target. Compare once per frame, outside the layer loop.
+  if (canvas) {
+    const auto info = canvas->GetImageInfo();
+    if (active_view_->color_info != info.colorInfo()) {
+      active_view_->entries.clear();
+      active_view_->color_info = info.colorInfo();
+    }
+  }
   display_list_cached_this_frame_ = 0;
   picture_metrics_ = {};
   layer_metrics_ = {};
 }
 
 void RasterCache::UpdateMetrics() {
-  for (auto it = cache_.begin(); it != cache_.end(); ++it) {
-    Entry& entry = it->second;
+  for (auto& [key, entry] : active_view_->entries) {
     FML_DCHECK(entry.encountered_this_frame);
     if (entry.image) {
-      RasterCacheMetrics& metrics = GetMetricsForKind(it->first.kind());
+      RasterCacheMetrics& metrics = GetMetricsForKind(key.kind());
       metrics.in_use_count++;
       metrics.in_use_bytes += entry.image->image_bytes();
     }
@@ -227,7 +250,8 @@ void RasterCache::UpdateMetrics() {
 void RasterCache::EvictUnusedCacheEntries() {
   std::vector<RasterCacheKey::Map<Entry>::iterator> dead;
 
-  for (auto it = cache_.begin(); it != cache_.end(); ++it) {
+  auto& entries = active_view_->entries;
+  for (auto it = entries.begin(); it != entries.end(); ++it) {
     Entry& entry = it->second;
     if (!entry.encountered_this_frame) {
       dead.push_back(it);
@@ -240,7 +264,7 @@ void RasterCache::EvictUnusedCacheEntries() {
       metrics.eviction_count++;
       metrics.eviction_bytes += it->second.image->image_bytes();
     }
-    cache_.erase(it);
+    entries.erase(it);
   }
 }
 
@@ -250,18 +274,20 @@ void RasterCache::EndFrame() {
 }
 
 void RasterCache::Clear() {
-  cache_.clear();
+  active_view_ = &implicit_view_;
+  implicit_view_.entries.clear();
+  additional_views_.clear();
   picture_metrics_ = {};
   layer_metrics_ = {};
 }
 
 size_t RasterCache::GetCachedEntriesCount() const {
-  return cache_.size();
+  return active_view_->entries.size();
 }
 
 size_t RasterCache::GetLayerCachedEntriesCount() const {
   size_t layer_cached_entries_count = 0;
-  for (const auto& item : cache_) {
+  for (const auto& item : active_view_->entries) {
     if (item.first.kind() == RasterCacheKeyKind::kLayerMetrics) {
       layer_cached_entries_count++;
     }
@@ -271,7 +297,7 @@ size_t RasterCache::GetLayerCachedEntriesCount() const {
 
 size_t RasterCache::GetPictureCachedEntriesCount() const {
   size_t display_list_cached_entries_count = 0;
-  for (const auto& item : cache_) {
+  for (const auto& item : active_view_->entries) {
     if (item.first.kind() == RasterCacheKeyKind::kDisplayListMetrics) {
       display_list_cached_entries_count++;
     }
@@ -293,25 +319,27 @@ void RasterCache::TraceStatsToTimeline() const {
 }
 
 size_t RasterCache::EstimateLayerCacheByteSize() const {
-  size_t layer_cache_bytes = 0;
-  for (const auto& item : cache_) {
-    if (item.first.kind() == RasterCacheKeyKind::kLayerMetrics &&
-        item.second.image) {
-      layer_cache_bytes += item.second.image->image_bytes();
-    }
-  }
-  return layer_cache_bytes;
+  return EstimateCacheByteSize(RasterCacheKeyKind::kLayerMetrics);
 }
 
 size_t RasterCache::EstimatePictureCacheByteSize() const {
-  size_t picture_cache_bytes = 0;
-  for (const auto& item : cache_) {
-    if (item.first.kind() == RasterCacheKeyKind::kDisplayListMetrics &&
-        item.second.image) {
-      picture_cache_bytes += item.second.image->image_bytes();
+  return EstimateCacheByteSize(RasterCacheKeyKind::kDisplayListMetrics);
+}
+
+size_t RasterCache::EstimateCacheByteSize(RasterCacheKeyKind kind) const {
+  size_t bytes = 0;
+  auto count = [&](const ViewCache& view) {
+    for (const auto& [key, entry] : view.entries) {
+      if (key.kind() == kind && entry.image) {
+        bytes += entry.image->image_bytes();
+      }
     }
+  };
+  count(implicit_view_);
+  for (const auto& view : additional_views_) {
+    count(view.second);
   }
-  return picture_cache_bytes;
+  return bytes;
 }
 
 RasterCacheMetrics& RasterCache::GetMetricsForKind(RasterCacheKeyKind kind) {

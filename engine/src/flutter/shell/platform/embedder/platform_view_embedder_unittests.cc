@@ -5,7 +5,10 @@
 #include "flutter/shell/platform/embedder/platform_view_embedder.h"
 
 #include "flutter/shell/common/thread_host.h"
+#include "flutter/shell/platform/embedder/embedder_external_view_embedder.h"
+#include "flutter/shell/platform/embedder/embedder_render_target_skia.h"
 #include "flutter/testing/testing.h"
+#include "third_party/skia/include/core/SkSurface.h"
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -116,6 +119,57 @@ class MockResponse : public PlatformMessageResponse {
   MOCK_METHOD(void, CompleteEmpty, (), (override));
 };
 }  // namespace
+
+#if !SLIMPELLER
+TEST(EmbedderExternalViewEmbedderTest, RecordsWithEachViewsBackingStoreFormat) {
+  const DlISize size(16, 16);
+  const SkColorInfo hdr(kRGBA_F16_SkColorType, kPremul_SkAlphaType,
+                        SkColorSpace::MakeSRGBLinear());
+  const SkColorInfo sdr(kN32_SkColorType, kPremul_SkAlphaType,
+                        SkColorSpace::MakeSRGB());
+  size_t allocations = 0;
+  EmbedderExternalViewEmbedder embedder(
+      false,
+      [&](GrDirectContext*, const std::shared_ptr<impeller::AiksContext>&,
+          const FlutterBackingStoreConfig& config) {
+        allocations++;
+        const auto& color = config.view_id == 0 ? hdr : sdr;
+        auto surface = SkSurfaces::Raster(
+            SkImageInfo::Make(SkISize::Make(16, 16), color));
+        FlutterBackingStore store = {};
+        store.struct_size = sizeof(store);
+        store.type = kFlutterBackingStoreTypeSoftware;
+        return std::make_unique<EmbedderRenderTargetSkia>(
+            store, std::move(surface), nullptr, nullptr, nullptr);
+      },
+      [](FlutterViewId, const std::vector<const FlutterLayer*>& layers) {
+        return layers.size() == 1;
+      });
+  ExternalViewEmbedder& views = embedder;
+  auto render = [&](int64_t view_id, const SkColorInfo& expected) {
+    views.PrepareFlutterViewWithId(view_id, size, 1.0);
+    auto* canvas = views.GetRootCanvas();
+    ASSERT_NE(canvas, nullptr);
+    EXPECT_EQ(canvas->GetImageInfo().colorInfo(), expected);
+    canvas->DrawRect(DlRect::MakeSize(size), DlPaint());
+    auto frame = std::make_unique<SurfaceFrame>(
+        nullptr, SurfaceFrame::FramebufferInfo{},
+        [](SurfaceFrame&, DlCanvas*) { return true; },
+        [](SurfaceFrame&) { return true; }, size);
+    views.SubmitFlutterView(view_id, nullptr, nullptr, std::move(frame));
+  };
+
+  render(0, SkColorInfo());
+  render(1, SkColorInfo());
+  render(0, hdr);
+  render(1, sdr);
+  EXPECT_EQ(allocations, 2u);
+  views.CollectView(1);
+  render(1, SkColorInfo());
+  render(0, hdr);
+  EXPECT_EQ(allocations, 3u);
+}
+#endif  // !SLIMPELLER
 
 TEST(PlatformViewEmbedderTest, HasPlatformMessageHandler) {
   ThreadHost thread_host("io.flutter.test." + GetCurrentTestName() + ".",

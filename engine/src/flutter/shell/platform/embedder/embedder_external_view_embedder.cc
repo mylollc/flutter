@@ -34,7 +34,7 @@ EmbedderExternalViewEmbedder::EmbedderExternalViewEmbedder(
 EmbedderExternalViewEmbedder::~EmbedderExternalViewEmbedder() = default;
 
 void EmbedderExternalViewEmbedder::CollectView(int64_t view_id) {
-  render_target_caches_.erase(view_id);
+  view_states_.erase(view_id);
 }
 
 void EmbedderExternalViewEmbedder::SetSurfaceTransformationCallback(
@@ -75,9 +75,10 @@ void EmbedderExternalViewEmbedder::PrepareFlutterView(
   pending_device_pixel_ratio_ = device_pixel_ratio;
   pending_surface_transformation_ = GetSurfaceTransformation();
 
+  const auto& color = view_states_[GetFlutterViewId()].color_info;
   pending_views_[kRootViewIdentifier] = std::make_unique<EmbedderExternalView>(
       pending_frame_size_, pending_surface_transformation_,
-      render_target_color_type_, render_target_color_space_);
+      color.colorType(), color.refColorSpace());
   composition_order_.push_back(kRootViewIdentifier);
 }
 
@@ -88,13 +89,14 @@ void EmbedderExternalViewEmbedder::PrerollCompositeEmbeddedView(
   auto vid = EmbedderExternalView::ViewIdentifier(view_id);
   FML_DCHECK(pending_views_.count(vid) == 0);
 
+  const auto& color = view_states_[GetFlutterViewId()].color_info;
   pending_views_[vid] = std::make_unique<EmbedderExternalView>(
       pending_frame_size_,              // frame size
       pending_surface_transformation_,  // surface xformation
       vid,                              // view identifier
       std::move(params),                // embedded view params
-      render_target_color_type_,        // dst color type
-      render_target_color_space_        // dst color space
+      color.colorType(),                // dst color type
+      color.refColorSpace()             // dst color space
   );
   composition_order_.push_back(vid);
 }
@@ -547,10 +549,8 @@ void EmbedderExternalViewEmbedder::SubmitFlutterView(
     GrDirectContext* context,
     const std::shared_ptr<impeller::AiksContext>& aiks_context,
     std::unique_ptr<SurfaceFrame> frame) {
-  // The unordered_map render_target_cache creates a new entry if the view ID is
-  // unrecognized.
-  EmbedderRenderTargetCache& render_target_cache =
-      render_target_caches_[flutter_view_id];
+  auto& view_state = view_states_[flutter_view_id];
+  auto& render_target_cache = view_state.cache;
   DlRect _rect = DlRect::MakeSize(pending_frame_size_)
                      .TransformAndClipBounds(pending_surface_transformation_);
 
@@ -570,18 +570,12 @@ void EmbedderExternalViewEmbedder::SubmitFlutterView(
     if (target == nullptr) {
       auto config = MakeBackingStoreConfig(flutter_view_id, frame_size);
       target = create_render_target_callback_(context, aiks_context, config);
-    }
-    // Capture the render target's color type + space (stable for the engine's
-    // lifetime) so the next frame's recording slices report the real
-    // destination format to the layer tree / raster cache, instead of the
-    // recorder's MakeUnknown. Skia path only; the Impeller path has no
-    // SkSurface (GetSkiaSurface() is null) and does its own color-managed
-    // caching, so it is intentionally left untouched here.
-    if (target) {
-      if (sk_sp<SkSurface> surface = target->GetSkiaSurface()) {
-        const SkImageInfo& info = surface->imageInfo();
-        render_target_color_type_ = info.colorType();
-        render_target_color_space_ = info.refColorSpace();
+      // Reused targets have the same format. Read it only on allocation,
+      // including when backing-store caching is disabled.
+      if (target) {
+        if (auto surface = target->GetSkiaSurface()) {
+          view_state.color_info = surface->imageInfo().colorInfo();
+        }
       }
     }
     return target;

@@ -73,6 +73,61 @@ TEST(RasterCache, RasterizeMatchesDestinationColorType) {
   EXPECT_GT(f16->image_bytes(), n32->image_bytes());
 }
 
+TEST(RasterCache, SharedDisplayListRetainsSeparateViewImages) {
+  RasterCache cache;
+  const RasterCacheKeyID id(42, RasterCacheKeyType::kDisplayList);
+  const auto matrix = SkMatrix::I();
+  const auto bounds = SkRect::MakeWH(16, 16);
+  const auto rect = DlRect::MakeWH(16, 16);
+  DisplayListBuilder unknown(rect);
+  DisplayListBuilder hdr(rect, false, kRGBA_F16_SkColorType,
+                         SkColorSpace::MakeSRGBLinear());
+  DisplayListBuilder sdr(rect, false, kN32_SkColorType,
+                         SkColorSpace::MakeSRGB());
+  size_t rasterizations = 0;
+  auto render = [&](int64_t view_id, DlCanvas& canvas) {
+    const auto info = canvas.GetImageInfo();
+    RasterCache::Context context = {
+        .gr_context = nullptr,
+        .dst_color_space = info.refColorSpace(),
+        .dst_color_type = info.colorType(),
+        .matrix = matrix,
+        .logical_rect = bounds,
+        .flow_type = "RasterCacheTest",
+    };
+    cache.BeginFrame(view_id, &canvas);
+    cache.MarkSeen(id, matrix, true);
+    cache.EvictUnusedCacheEntries();
+    ASSERT_TRUE(cache.UpdateCacheEntry(id, context, [&](DlCanvas* target) {
+      rasterizations++;
+      target->DrawRect(rect, DlPaint());
+    }));
+    cache.EndFrame();
+  };
+
+  render(0, unknown);
+  render(0, hdr);
+  EXPECT_EQ(rasterizations, 2u);
+  const auto hdr_bytes = cache.EstimatePictureCacheByteSize();
+  render(1, sdr);
+  const auto total_bytes = cache.EstimatePictureCacheByteSize();
+  EXPECT_GT(total_bytes, hdr_bytes);
+  EXPECT_LT(total_bytes, 2 * hdr_bytes);
+  render(0, hdr);
+  render(1, sdr);
+  EXPECT_EQ(rasterizations, 3u);
+  cache.CollectView(1);
+  EXPECT_EQ(cache.EstimatePictureCacheByteSize(), hdr_bytes);
+  render(0, hdr);
+  EXPECT_EQ(rasterizations, 3u);
+
+  // Changing only the color space also invalidates an existing image.
+  DisplayListBuilder nonlinear(rect, false, kRGBA_F16_SkColorType,
+                               SkColorSpace::MakeSRGB());
+  render(0, nonlinear);
+  EXPECT_EQ(rasterizations, 4u);
+}
+
 TEST(RasterCache, MetricsOmitUnpopulatedEntries) {
   size_t threshold = 2;
   flutter::RasterCache cache(threshold);

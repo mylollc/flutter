@@ -12,6 +12,7 @@
 
 #include "display_list/geometry/dl_geometry_types.h"
 #include "display_list/geometry/dl_path.h"
+#include "flutter/common/constants.h"
 #include "flutter/display_list/dl_builder.h"
 #include "flutter/display_list/geometry/dl_geometry_conversions.h"
 #include "flutter/flow/surface_frame.h"
@@ -429,7 +430,7 @@ class DisplayListEmbedderViewSlice : public EmbedderViewSlice {
 //
 //   1. At the start of a frame, call |BeginFrame|, then |SetUsedThisFrame| to
 //      true.
-//   2. For each view to be drawn, call |PrepareFlutterView|, then
+//   2. For each view to be drawn, call |PrepareFlutterViewWithId|, then
 //   |SubmitFlutterView|.
 //   3. At the end of a frame, if |GetUsedThisFrame| is true, call |EndFrame|.
 class ExternalViewEmbedder {
@@ -482,6 +483,15 @@ class ExternalViewEmbedder {
 
   // Must be called on the UI thread.
   virtual DlCanvas* CompositeEmbeddedView(int64_t platform_view_id) = 0;
+
+  // Select the Flutter window before requesting a recording canvas. Its
+  // backing store may have a different color format from the previous window.
+  void PrepareFlutterViewWithId(int64_t flutter_view_id,
+                                DlISize frame_size,
+                                double device_pixel_ratio) {
+    flutter_view_id_ = flutter_view_id;
+    PrepareFlutterView(frame_size, device_pixel_ratio);
+  }
 
   // Prepare for a view to be drawn.
   virtual void PrepareFlutterView(DlISize frame_size,
@@ -560,7 +570,11 @@ class ExternalViewEmbedder {
       const DlRoundSuperellipse& clip_rse) {}
   virtual void PushClipPathToVisitedPlatformViews(const DlPath& clip_path) {}
 
+ protected:
+  int64_t GetFlutterViewId() const { return flutter_view_id_; }
+
  private:
+  int64_t flutter_view_id_ = kFlutterImplicitViewId;
   bool used_this_frame_ = false;
 
   FML_DISALLOW_COPY_AND_ASSIGN(ExternalViewEmbedder);

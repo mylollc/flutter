@@ -209,6 +209,7 @@ void Rasterizer::CollectView(int64_t view_id) {
   if (external_view_embedder_) {
     external_view_embedder_->CollectView(view_id);
   }
+  NOT_SLIMPELLER(compositor_context_->raster_cache().CollectView(view_id));
   view_records_.erase(view_id);
 }
 
@@ -758,9 +759,8 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 
   DlCanvas* embedder_root_canvas = nullptr;
   if (external_view_embedder_) {
-    external_view_embedder_->PrepareFlutterView(layer_tree.frame_size(),
-                                                device_pixel_ratio);
-    // TODO(dkwingsmt): Add view ID here.
+    external_view_embedder_->PrepareFlutterViewWithId(
+        view_id, layer_tree.frame_size(), device_pixel_ratio);
     embedder_root_canvas = external_view_embedder_->GetRootCanvas();
   }
 
@@ -793,7 +793,8 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
       surface_->GetAiksContext().get()  // aiks context
   );
   if (compositor_frame) {
-    NOT_SLIMPELLER(compositor_context_->raster_cache().BeginFrame());
+    NOT_SLIMPELLER(compositor_context_->raster_cache().BeginFrame(
+        view_id, root_surface_canvas));
 
     std::unique_ptr<FrameDamage> damage;
     // when leaf layer tracing is enabled we wish to repaint the whole frame
