@@ -5,6 +5,7 @@
 #include "flutter/shell/platform/embedder/embedder_external_texture_gl.h"
 
 #include "flutter/display_list/image/dl_image_skia.h"
+#include "flutter/fml/build_config.h"
 #include "flutter/fml/logging.h"
 #include "impeller/core/texture_descriptor.h"
 #include "impeller/display_list/aiks_context.h"
@@ -35,6 +36,29 @@
 #endif
 
 namespace flutter {
+
+namespace {
+
+// The Linux Vulkan producer exports linear Display P3 via DMA-BUF, while
+// the Windows D3D producer exports scRGB. This describes the source alone.
+// Wayland's F16 backing store remains linear sRGB.
+#if FML_OS_LINUX
+constexpr auto kF16SourceColorSpace = impeller::ColorSpace::kLinearDisplayP3;
+#else
+constexpr auto kF16SourceColorSpace = impeller::ColorSpace::kLinearSRGB;
+#endif
+
+sk_sp<SkColorSpace> GetF16SourceColorSpace() {
+  if constexpr (kF16SourceColorSpace ==
+                impeller::ColorSpace::kLinearDisplayP3) {
+    static const auto p3 = SkColorSpace::MakeRGB(SkNamedTransferFn::kLinear,
+                                                 SkNamedGamut::kDisplayP3);
+    return p3;
+  }
+  return SkColorSpace::MakeSRGBLinear();
+}
+
+}  // namespace
 
 EmbedderExternalTextureGL::EmbedderExternalTextureGL(
     int64_t texture_identifier,
@@ -118,28 +142,21 @@ sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureSkia(
   const bool is_f16 = (texture->format == GL_RGBA16F_EXT);
   const SkColorType color_type =
       is_f16 ? kRGBA_F16_SkColorType : kRGBA_8888_SkColorType;
-  // External FP16 data is linear scRGB. Skia converts to the destination
-  // color space, which differs between Windows and Wayland.
-  sk_sp<SkColorSpace> color_space =
-      is_f16 ? SkColorSpace::MakeSRGBLinear() : nullptr;
+  sk_sp<SkColorSpace> color_space = is_f16 ? GetF16SourceColorSpace() : nullptr;
   auto image =
       SkImages::BorrowTextureFrom(context,                   // context
                                   gr_backend_texture,        // texture handle
                                   kTopLeft_GrSurfaceOrigin,  // origin
                                   color_type,                // color type
                                   kPremul_SkAlphaType,       // alpha type
-                                  color_space,               // colorspace
+                                  std::move(color_space),    // colorspace
                                   release_proc,       // texture release proc
                                   texture->user_data  // texture release context
       );
 
   if (!image) {
-    // In case Skia rejects the image, call the release proc so that
-    // embedders can perform collection of intermediates.
-    if (release_proc) {
-      release_proc(texture->user_data);
-    }
-    FML_LOG(ERROR) << "Could not create external texture->";
+    // BorrowTextureFrom owns the release callback even on validation failure.
+    FML_LOG(ERROR) << "Could not wrap external GL texture.";
     return nullptr;
   }
 
@@ -176,7 +193,7 @@ sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureImpeller(
   desc.format = is_f16 ? impeller::PixelFormat::kR16G16B16A16Float
                        : impeller::PixelFormat::kR8G8B8A8UNormInt;
   if (is_f16) {
-    desc.color_space = impeller::ColorSpace::kLinearSRGB;
+    desc.color_space = kF16SourceColorSpace;
   }
 
   impeller::ContextGLES& context =

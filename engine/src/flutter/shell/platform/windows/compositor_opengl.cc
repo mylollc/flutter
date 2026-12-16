@@ -19,6 +19,38 @@ namespace {
 
 constexpr uint32_t kWindowFrameBufferId = 0;
 
+// A present or clear can follow a clipped, masked draw into a backing store.
+// Target the entire window, then leave Skia's cached GL state intact.
+class ScopedWindowDraw {
+ public:
+  explicit ScopedWindowDraw(const impeller::ProcTableGLES& gl) : gl_(gl) {
+    gl_.GetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer_);
+    gl_.GetBooleanv(GL_SCISSOR_TEST, &scissor_);
+    gl_.GetBooleanv(GL_COLOR_WRITEMASK, mask_);
+    gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, kWindowFrameBufferId);
+    if (scissor_) {
+      gl_.Disable(GL_SCISSOR_TEST);
+    }
+    gl_.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  }
+
+  ~ScopedWindowDraw() {
+    gl_.ColorMask(mask_[0], mask_[1], mask_[2], mask_[3]);
+    if (scissor_) {
+      gl_.Enable(GL_SCISSOR_TEST);
+    }
+    gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_);
+  }
+
+ private:
+  const impeller::ProcTableGLES& gl_;
+  GLint framebuffer_ = 0;
+  GLboolean scissor_ = GL_FALSE;
+  GLboolean mask_[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+
+  FML_DISALLOW_COPY_AND_ASSIGN(ScopedWindowDraw);
+};
+
 // The metadata for an OpenGL framebuffer backing store.
 struct FramebufferBackingStore {
   uint32_t framebuffer_id = 0;
@@ -340,14 +372,12 @@ void CompositorOpenGL::DrawF16(GLuint texture,
   // program, texture, vertex attribute 0, viewport...) is put back
   // afterwards, or those offscreen draws run with the wrong state (glyphs
   // and cached layers come out as solid rectangles without blending).
-  GLint saved_framebuffer = 0, saved_program = 0, saved_active_texture = 0,
-        saved_texture = 0, saved_vertex_array = 0, saved_sampler = 0;
+  ScopedWindowDraw window(*gl_);
+  GLint saved_program = 0, saved_active_texture = 0, saved_texture = 0,
+        saved_vertex_array = 0, saved_sampler = 0;
   GLint saved_viewport[4] = {};
   GLboolean saved_blend = GL_FALSE, saved_depth = GL_FALSE,
-            saved_stencil = GL_FALSE, saved_cull = GL_FALSE,
-            saved_scissor = GL_FALSE;
-  GLboolean saved_color_mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
-  gl_->GetIntegerv(GL_FRAMEBUFFER_BINDING, &saved_framebuffer);
+            saved_stencil = GL_FALSE, saved_cull = GL_FALSE;
   gl_->GetIntegerv(GL_CURRENT_PROGRAM, &saved_program);
   gl_->GetIntegerv(GL_ACTIVE_TEXTURE, &saved_active_texture);
   gl_->ActiveTexture(GL_TEXTURE0);
@@ -362,17 +392,12 @@ void CompositorOpenGL::DrawF16(GLuint texture,
   gl_->GetBooleanv(GL_DEPTH_TEST, &saved_depth);
   gl_->GetBooleanv(GL_STENCIL_TEST, &saved_stencil);
   gl_->GetBooleanv(GL_CULL_FACE, &saved_cull);
-  gl_->GetBooleanv(GL_SCISSOR_TEST, &saved_scissor);
-  gl_->GetBooleanv(GL_COLOR_WRITEMASK, saved_color_mask);
 
-  gl_->BindFramebuffer(GL_DRAW_FRAMEBUFFER, kWindowFrameBufferId);
   gl_->Viewport(0, 0, width, height);
   gl_->Disable(GL_BLEND);
   gl_->Disable(GL_DEPTH_TEST);
   gl_->Disable(GL_STENCIL_TEST);
   gl_->Disable(GL_CULL_FACE);
-  gl_->Disable(GL_SCISSOR_TEST);
-  gl_->ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   gl_->UseProgram(present_program_);
   gl_->BindTexture(GL_TEXTURE_2D, texture);
   gl_->Uniform1fv(present_scale_location_, 1, &scale);
@@ -399,10 +424,6 @@ void CompositorOpenGL::DrawF16(GLuint texture,
   restore(GL_DEPTH_TEST, saved_depth);
   restore(GL_STENCIL_TEST, saved_stencil);
   restore(GL_CULL_FACE, saved_cull);
-  restore(GL_SCISSOR_TEST, saved_scissor);
-  gl_->ColorMask(saved_color_mask[0], saved_color_mask[1], saved_color_mask[2],
-                 saved_color_mask[3]);
-  gl_->BindFramebuffer(GL_DRAW_FRAMEBUFFER, saved_framebuffer);
 }
 
 bool CompositorOpenGL::EnsurePresentProgram() {
@@ -654,8 +675,15 @@ bool CompositorOpenGL::Clear(FlutterWindowsView* view) {
     return false;
   }
 
-  gl_->ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-  gl_->Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  {
+    ScopedWindowDraw window(*gl_);
+    GLfloat color[4] = {};
+    gl_->GetFloatv(GL_COLOR_CLEAR_VALUE, color);
+    gl_->ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    gl_->Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT |
+               GL_STENCIL_BUFFER_BIT);
+    gl_->ClearColor(color[0], color[1], color[2], color[3]);
+  }
 
   if (!surface->SwapBuffers()) {
     return false;

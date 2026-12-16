@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <optional>
+#include <string_view>
 
 #include "flutter/impeller/renderer/backend/gles/gles.h"
 #include "flutter/shell/platform/windows/compositor_opengl.h"
@@ -148,6 +149,75 @@ TEST_P(CompositorOpenGLANGLETest, CreateBackingStore) {
   ASSERT_TRUE(compositor.CreateBackingStore(config, &backing_store));
   ExpectNoGLError();
   ExpectFramebufferComplete(backing_store.open_gl.framebuffer.name);
+  ASSERT_TRUE(compositor.CollectBackingStore(&backing_store));
+}
+
+TEST_P(CompositorOpenGLANGLETest, EmptyFrameClearsOnlyTheWholeWindow) {
+  UseEngineWithView();
+
+  // Check state at the real ANGLE clear. After the swap the back buffer's
+  // contents are undefined, so a subsequent readback cannot verify the clear.
+  static bool cleared;
+  cleared = false;
+  auto resolver = [](const char* name) -> void* {
+    if (std::string_view(name) != "glClear") {
+      return kEGLResolver(name);
+    }
+    return reinterpret_cast<void*>(+[](GLbitfield buffers) {
+      impeller::ProcTableGLES gl{kEGLResolver};
+      ASSERT_TRUE(gl.IsValid());
+      GLint framebuffer = -1;
+      GLboolean scissor = GL_TRUE;
+      GLboolean mask[4] = {};
+      GLfloat color[4] = {};
+      gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+      gl.GetBooleanv(GL_SCISSOR_TEST, &scissor);
+      gl.GetBooleanv(GL_COLOR_WRITEMASK, mask);
+      gl.GetFloatv(GL_COLOR_CLEAR_VALUE, color);
+      EXPECT_EQ(framebuffer, 0);
+      EXPECT_EQ(scissor, GL_FALSE);
+      EXPECT_NE(buffers & GL_COLOR_BUFFER_BIT, 0u);
+      for (int i = 0; i < 4; i++) {
+        EXPECT_EQ(mask[i], GL_TRUE);
+        EXPECT_EQ(color[i], 0.0f);
+      }
+      gl.Clear(buffers);
+      cleared = true;
+    });
+  };
+  CompositorOpenGL compositor{engine(), resolver, GetParam().enable_impeller};
+  FlutterBackingStoreConfig config = {};
+  config.size = {320, 240};
+  FlutterBackingStore backing_store = {};
+  ASSERT_TRUE(compositor.CreateBackingStore(config, &backing_store));
+  impeller::ProcTableGLES gl{kEGLResolver};
+  ASSERT_TRUE(gl.IsValid());
+  const auto offscreen = backing_store.open_gl.framebuffer.name;
+  ASSERT_NE(offscreen, 0u);
+  gl.BindFramebuffer(GL_FRAMEBUFFER, offscreen);
+  gl.Enable(GL_SCISSOR_TEST);
+  gl.ColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+  gl.ClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+
+  EXPECT_TRUE(compositor.Present(view(), nullptr, 0));
+  EXPECT_TRUE(cleared);
+  GLint framebuffer = 0;
+  GLboolean scissor = GL_FALSE;
+  GLboolean mask[4] = {};
+  GLfloat color[4] = {};
+  gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+  gl.GetBooleanv(GL_SCISSOR_TEST, &scissor);
+  gl.GetBooleanv(GL_COLOR_WRITEMASK, mask);
+  gl.GetFloatv(GL_COLOR_CLEAR_VALUE, color);
+  EXPECT_EQ(static_cast<GLuint>(framebuffer), offscreen);
+  EXPECT_EQ(scissor, GL_TRUE);
+  EXPECT_EQ(mask[0], GL_FALSE);
+  EXPECT_EQ(mask[1], GL_TRUE);
+  EXPECT_EQ(mask[2], GL_FALSE);
+  EXPECT_EQ(mask[3], GL_TRUE);
+  EXPECT_EQ(color[0], 1.0f);
+  EXPECT_EQ(color[3], 1.0f);
+  ExpectNoGLError();
   ASSERT_TRUE(compositor.CollectBackingStore(&backing_store));
 }
 

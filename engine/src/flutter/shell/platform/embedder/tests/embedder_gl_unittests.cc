@@ -12,6 +12,8 @@
 #include "GLES3/gl3.h"
 #include "flutter/display_list/image/dl_image_skia.h"
 #include "flutter/flow/raster_cache.h"
+#include "flutter/fml/build_config.h"
+#include "flutter/fml/closure.h"
 #include "flutter/fml/file.h"
 #include "flutter/fml/make_copyable.h"
 #include "flutter/fml/mapping.h"
@@ -34,7 +36,11 @@
 #include "flutter/testing/assertions_skia.h"
 #include "flutter/testing/test_gl_surface.h"
 #include "flutter/testing/testing.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkSurface.h"
+#include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
+#include "third_party/skia/include/gpu/ganesh/gl/GrGLBackendSurface.h"
+#include "third_party/skia/include/gpu/ganesh/gl/GrGLTypes.h"
 #include "third_party/tonic/converter/dart_converter.h"
 
 // CREATE_FFI_LAMBDA is leaky by design
@@ -4574,6 +4580,81 @@ TEST_F(EmbedderTest, ExternalTextureGLRefreshedTooOften) {
   EXPECT_TRUE(resolve_called);
 
   glFinish();
+}
+
+TEST_F(EmbedderTest, ExternalTextureGLUsesProducerF16Primaries) {
+  TestGLSurface surface(DlISize(1, 1));
+  auto context = surface.GetGrContext();
+  ASSERT_TRUE(context);
+  if (!context->colorTypeSupportedAsImage(kRGBA_F16_SkColorType)) {
+    GTEST_SKIP() << "F16 textures are unavailable.";
+  }
+  auto source = context->createBackendTexture(
+      1, 1, kRGBA_F16_SkColorType, SkColor4f{0.5f, 0.25f, 0.25f, 1.0f},
+      skgpu::Mipmapped::kNo, GrRenderable::kNo);
+  ASSERT_TRUE(source.isValid());
+  fml::ScopedCleanupClosure cleanup(
+      [&] { context->deleteBackendTexture(source); });
+  GrGLTextureInfo info = {};
+  ASSERT_TRUE(GrBackendTextures::GetGLTextureInfo(source, &info));
+  ASSERT_EQ(info.fFormat, static_cast<uint32_t>(GL_RGBA16F));
+  EmbedderExternalTextureGL::ExternalTextureCallback callback =
+      [&](int64_t, size_t, size_t) {
+        auto texture = std::make_unique<FlutterOpenGLTexture>();
+        texture->target = info.fTarget;
+        texture->name = info.fID;
+        texture->format = info.fFormat;
+        texture->width = texture->height = 1;
+        return texture;
+      };
+  EmbedderExternalTextureGL texture(1, callback);
+  auto target = surface.GetOnscreenSurface();
+  ASSERT_TRUE(target);
+  DlSkCanvasAdapter canvas(target->getCanvas());
+  Texture::PaintContext paint = {.canvas = &canvas,
+                                 .gr_context = context.get()};
+  texture.Paint(paint, DlRect::MakeWH(1, 1), false,
+                DlImageSampling::kNearestNeighbor);
+  const auto linear =
+      SkImageInfo::Make(1, 1, kRGBA_8888_SkColorType, kPremul_SkAlphaType,
+                        SkColorSpace::MakeSRGBLinear());
+  uint8_t pixel[4] = {};
+  ASSERT_TRUE(target->readPixels(linear, pixel, sizeof(pixel), 0, 0));
+#if FML_OS_LINUX
+  // Linear Display P3 (0.5, 0.25, 0.25) maps to red 0.556 in linear sRGB.
+  EXPECT_NEAR(pixel[0], 142, 2);
+#else
+  EXPECT_NEAR(pixel[0], 128, 2);
+#endif
+  EXPECT_EQ(pixel[3], 255);
+}
+
+TEST_F(EmbedderTest, ExternalTextureGLRejectsInvalidFormatWithOneRelease) {
+  TestGLSurface surface(DlISize(1, 1));
+  auto context = surface.GetGrContext();
+  ASSERT_TRUE(context);
+  auto target = surface.GetOnscreenSurface();
+  ASSERT_TRUE(target);
+  DlSkCanvasAdapter canvas(target->getCanvas());
+  Texture::PaintContext paint = {.canvas = &canvas,
+                                 .gr_context = context.get()};
+  int releases = 0;
+  EmbedderExternalTextureGL::ExternalTextureCallback callback =
+      [&](int64_t, size_t, size_t) {
+        auto texture = std::make_unique<FlutterOpenGLTexture>();
+        texture->target = GL_TEXTURE_2D;
+        texture->format = GL_R8;  // Incompatible with RGBA.
+        texture->width = texture->height = 1;
+        texture->user_data = &releases;
+        texture->destruction_callback = [](void* data) {
+          ++*static_cast<int*>(data);
+        };
+        return texture;
+      };
+  EmbedderExternalTextureGL texture(1, callback);
+  texture.Paint(paint, DlRect::MakeWH(1, 1), false,
+                DlImageSampling::kNearestNeighbor);
+  EXPECT_EQ(releases, 1);
 }
 
 TEST_F(EmbedderTest, ExternalTextureGLNullContextDoesNotCrash) {
