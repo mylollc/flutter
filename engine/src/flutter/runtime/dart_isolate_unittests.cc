@@ -292,12 +292,19 @@ TEST_F(
   AddNativeCallback(
       "NotifyNative",
       CREATE_NATIVE_ENTRY(([this](Dart_NativeArguments args) { Signal(); })));
+  fml::AutoResetWaitableEvent waiting_for_resume;
+  fml::AutoResetWaitableEvent invoked;
   AddNativeCallback(
       "WaitForServiceMessage",
-      CREATE_NATIVE_ENTRY(([](Dart_NativeArguments args) {
+      CREATE_NATIVE_ENTRY(([&waiting_for_resume](Dart_NativeArguments args) {
         // Return only once the debugger's resume has reached this isolate, so
         // the VM takes it inside this Dart call rather than in the handler.
+        waiting_for_resume.Signal();
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!Dart_HasServiceMessages()) {
+          ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+              << "Timed out waiting for the debugger's resume request";
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
       })));
@@ -325,62 +332,55 @@ TEST_F(
                                       GetDefaultKernelFilePath());
   ASSERT_TRUE(isolate);
   ASSERT_EQ(isolate->get()->GetPhase(), DartIsolate::Phase::Running);
-  service_isolate_latch.Wait();
+  const auto timeout = fml::TimeDelta::FromSeconds(10);
+  ASSERT_FALSE(service_isolate_latch.WaitWithTimeout(timeout));
 
   // The entrypoint is queued, but the isolate pauses on its first message.
   Dart_Isolate dart_isolate = isolate->get()->isolate();
   bool paused = false;
   for (int attempt = 0; attempt < 5000 && !paused; attempt++) {
-    fml::AutoResetWaitableEvent checked;
-    thread->PostTask([&]() {
-      tonic::DartIsolateScope scope(dart_isolate);
-      paused = Dart_IsPausedOnStart();
-      checked.Signal();
-    });
-    checked.Wait();
+    paused = isolate->RunInIsolateScope([]() { return Dart_IsPausedOnStart(); });
     if (!paused) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
   ASSERT_TRUE(paused);
 
-  // A debugger resumes the isolate from another thread...
   const char* raw_isolate_id = Dart_IsolateServiceId(dart_isolate);
+  ASSERT_NE(raw_isolate_id, nullptr);
   const std::string isolate_id = raw_isolate_id;
   free(const_cast<char*>(raw_isolate_id));
-  std::thread resumer([isolate_id]() {
-    std::string request =
-        "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"resume\","
-        "\"params\":{\"isolateId\":\"" +
-        isolate_id + "\"}}";
-    uint8_t* response = nullptr;
-    intptr_t response_length = 0;
-    char* error = nullptr;
-    const bool ok = Dart_InvokeVMServiceMethod(
-        reinterpret_cast<uint8_t*>(request.data()), request.size(), &response,
-        &response_length, &error);
-    EXPECT_TRUE(ok) << (error ? error : "");
-    free(response);
-    free(error);
-  });
 
-  // ...while the embedder is calling into Dart, so the VM takes the resume
-  // there and the handler never sees its service message.
-  fml::AutoResetWaitableEvent invoked;
-  thread->PostTask([&]() {
+  // Wait until the embedder is inside Dart before sending the resume from
+  // this thread. Otherwise normal dispatch could consume it before the call.
+  thread->PostTask([dart_isolate, &invoked]() {
     tonic::DartIsolateScope scope(dart_isolate);
     tonic::DartApiScope api_scope;
     Dart_Handle result =
         Dart_Invoke(Dart_RootLibrary(),
                     tonic::ToDart("waitForServiceMessageThenSpin"), 0, nullptr);
     EXPECT_FALSE(Dart_IsError(result)) << Dart_GetError(result);
+    EXPECT_FALSE(Dart_ShouldPauseOnStart());
     invoked.Signal();
   });
-  invoked.Wait();
-  resumer.join();
+  ASSERT_FALSE(waiting_for_resume.WaitWithTimeout(timeout));
+  std::string request =
+      "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"resume\","
+      "\"params\":{\"isolateId\":\"" +
+      isolate_id + "\"}}";
+  uint8_t* response = nullptr;
+  intptr_t response_length = 0;
+  char* error = nullptr;
+  const bool ok = Dart_InvokeVMServiceMethod(
+      reinterpret_cast<uint8_t*>(request.data()), request.size(), &response,
+      &response_length, &error);
+  EXPECT_TRUE(ok) << (error ? error : "");
+  free(response);
+  free(error);
+  ASSERT_FALSE(invoked.WaitWithTimeout(timeout));
 
   // The handler must still resume the isolate and run the entrypoint.
-  ASSERT_FALSE(WaitTimesOut(fml::TimeDelta::FromSeconds(10)));
+  ASSERT_FALSE(WaitTimesOut(timeout));
 }
 
 class DartSecondaryIsolateTest : public FixtureTest {

@@ -34,6 +34,8 @@ class TextureFilterInput final : public FilterInput {
 
   std::shared_ptr<Texture> texture_;
   Matrix local_transform_;
+  // Shared across consumers of this input within one filter graph.
+  mutable std::shared_ptr<Texture> converted_;
 
   friend FilterInput;
 };

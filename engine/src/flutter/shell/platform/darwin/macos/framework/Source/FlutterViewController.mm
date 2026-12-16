@@ -800,14 +800,7 @@ static void CommonInit(FlutterViewController* controller, FlutterEngine* engine)
 
 - (BOOL)enableWideGamut {
   FlutterDartProject* project = _project ?: self.engine.project;
-  BOOL enableWideGamut = project.enableWideGamut;
-  if (self.engine) {
-    const std::vector<std::string>& switches = self.engine.switches;
-    if (std::find(switches.begin(), switches.end(), "--enable-impeller=false") != switches.end()) {
-      enableWideGamut = NO;
-    }
-  }
-  return enableWideGamut;
+  return project.enableWideGamut;
 }
 
 - (nonnull FlutterView*)createFlutterViewWithMTLDevice:(id<MTLDevice>)device

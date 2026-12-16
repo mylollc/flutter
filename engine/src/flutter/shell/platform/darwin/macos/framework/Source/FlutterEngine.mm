@@ -743,11 +743,7 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
   };
 
   flutterArguments.engine_id = self.engineIdentifier;
-  BOOL enableWideGamut = _project.enableWideGamut;
-  if (std::find(switches.begin(), switches.end(), "--enable-impeller=false") != switches.end()) {
-    enableWideGamut = NO;
-  }
-  flutterArguments.enable_wide_gamut = enableWideGamut;
+  flutterArguments.enable_wide_gamut = _project.enableWideGamut;
 
   BOOL mergedPlatformUIThread = YES;
   NSNumber* enableMergedPlatformUIThread =

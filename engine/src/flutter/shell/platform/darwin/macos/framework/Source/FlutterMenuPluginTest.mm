@@ -182,7 +182,7 @@ TEST_F(FlutterMenuPluginTest, TestSetMenu) {
   EXPECT_EQ([firstMenu tag], 1);
   EXPECT_TRUE([firstMenu isEnabled]);
   EXPECT_FALSE([firstMenu isHidden]);
-  EXPECT_TRUE([[firstMenu keyEquivalent] isEqualToString:@"\0"]);
+  EXPECT_TRUE([[firstMenu keyEquivalent] isEqualToString:@""]);
 
   EXPECT_EQ([[firstMenu submenu] numberOfItems], 1);
   NSMenuItem* firstItem = [[firstMenu submenu] itemAtIndex:0];
@@ -230,6 +230,99 @@ TEST_F(FlutterMenuPluginTest, TestSetMenu) {
   EXPECT_TRUE(
       [NSStringFromSelector([secondMenuLast action]) isEqualToString:@"flutterMenuItemSelected:"]);
   EXPECT_EQ([secondMenuLast tag], 7);
+}
+
+static NSMenu* SetApplicationMenu(FlutterMenuPlugin* plugin, NSArray<NSDictionary*>* children) {
+  NSDictionary* menus = @{
+    @"0" : @[ @{@"id" : @1, @"label" : @"Application", @"children" : children} ],
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"Menu.setMenus"
+                                                             arguments:menus]
+                    result:^(id _Nullable result){
+                    }];
+  return [NSApp.mainMenu itemAtIndex:0].submenu;
+}
+
+TEST_F(FlutterMenuPluginTest, ReplacesNativeAndFlutterCommandsWhenTheirPositionsChange) {
+  NSMenu* mainMenu = [[NSMenu alloc] init];
+  NSMenuItem* app = [mainMenu addItemWithTitle:@"Application" action:nil keyEquivalent:@""];
+  app.submenu = [[NSMenu alloc] init];
+  [app.submenu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+  [app.submenu addItemWithTitle:@"Hide" action:@selector(hide:) keyEquivalent:@"h"];
+  NSApp.mainMenu = mainMenu;
+
+  FakePluginRegistrar* registrar = [[FakePluginRegistrar alloc] init];
+  [FlutterMenuPlugin registerWithRegistrar:registrar];
+  FlutterMenuPlugin* plugin = registrar.plugin;
+  NSDictionary* quit = @{
+    @"id" : @2,
+    @"platformProvidedMenu" : @(static_cast<int>(PlatformProvidedMenu::kQuit)),
+    @"enabled" : @YES,
+  };
+  NSDictionary* command = @{@"id" : @3, @"label" : @"Settings", @"enabled" : @YES};
+  NSMenu* submenu = SetApplicationMenu(plugin, @[ quit, command ]);
+  ASSERT_EQ(submenu.numberOfItems, 2);
+  EXPECT_TRUE([submenu itemAtIndex:0].action == @selector(terminate:));
+
+  EXPECT_EQ(SetApplicationMenu(plugin, @[ command, quit ]), submenu);
+  ASSERT_EQ(submenu.numberOfItems, 2);
+  NSMenuItem* settings = [submenu itemAtIndex:0];
+  EXPECT_TRUE([settings.title isEqualToString:@"Settings"]);
+  EXPECT_TRUE([NSStringFromSelector(settings.action) isEqualToString:@"flutterMenuItemSelected:"]);
+  EXPECT_EQ(settings.target, plugin);
+  EXPECT_EQ(settings.tag, 3);
+  EXPECT_TRUE([submenu itemAtIndex:1].action == @selector(terminate:));
+  EXPECT_TRUE([[submenu itemAtIndex:1].keyEquivalent isEqualToString:@"q"]);
+
+  NSMutableDictionary* hide = [@{
+    @"id" : @4,
+    @"platformProvidedMenu" : @(static_cast<int>(PlatformProvidedMenu::kHide)),
+    @"enabled" : @NO,
+  } mutableCopy];
+  SetApplicationMenu(plugin, @[ command, hide ]);
+  NSMenuItem* native = [submenu itemAtIndex:1];
+  EXPECT_TRUE(native.action == @selector(hide:));
+  EXPECT_FALSE(native.enabled);
+  hide[@"enabled"] = @YES;
+  SetApplicationMenu(plugin, @[ command, hide ]);
+  EXPECT_EQ([submenu itemAtIndex:1], native);
+  EXPECT_TRUE(native.enabled);
+  EXPECT_TRUE(native.action == @selector(hide:));
+}
+
+TEST_F(FlutterMenuPluginTest, ReusesCommandsAndClearsRemovedTooltipsAndShortcuts) {
+  NSApp.mainMenu = [[NSMenu alloc] init];
+  FakePluginRegistrar* registrar = [[FakePluginRegistrar alloc] init];
+  [FlutterMenuPlugin registerWithRegistrar:registrar];
+  FlutterMenuPlugin* plugin = registrar.plugin;
+  NSDictionary* missing = @{
+    @"id" : @2,
+    @"platformProvidedMenu" : @(static_cast<int>(PlatformProvidedMenu::kQuit)),
+  };
+  NSDictionary* command = @{
+    @"id" : @3,
+    @"label" : @"Settings",
+    @"tooltip" : @"Open settings",
+    @"shortcutCharacter" : @",",
+    @"shortcutModifiers" : @1,
+    @"enabled" : @YES,
+  };
+  NSMenu* submenu = SetApplicationMenu(plugin, @[ missing, command ]);
+  ASSERT_EQ(submenu.numberOfItems, 1);
+  NSMenuItem* item = [submenu itemAtIndex:0];
+  EXPECT_TRUE([item.toolTip isEqualToString:@"Open settings"]);
+  EXPECT_TRUE([item.keyEquivalent isEqualToString:@","]);
+  EXPECT_EQ(item.keyEquivalentModifierMask, NSEventModifierFlagCommand);
+
+  NSDictionary* updated = @{@"id" : @4, @"label" : @"Settings", @"enabled" : @NO};
+  SetApplicationMenu(plugin, @[ missing, updated ]);
+  ASSERT_EQ(submenu.numberOfItems, 1);
+  EXPECT_EQ([submenu itemAtIndex:0], item);
+  EXPECT_EQ(item.tag, 4);
+  EXPECT_FALSE(item.enabled);
+  EXPECT_EQ(item.toolTip, nil);
+  EXPECT_TRUE([item.keyEquivalent isEqualToString:@""]);
+  EXPECT_EQ(item.keyEquivalentModifierMask, 0u);
 }
 
 }  // namespace flutter::testing

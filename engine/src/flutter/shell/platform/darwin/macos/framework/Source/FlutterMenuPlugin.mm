@@ -40,8 +40,6 @@ constexpr uint64_t kFlutterKeyIdPlaneMask = 0xff00000000l;
 constexpr uint64_t kFlutterKeyIdUnicodePlane = 0x0000000000l;
 constexpr uint64_t kFlutterKeyIdValueMask = 0x00ffffffffl;
 
-static const NSDictionary* logicalKeyToKeyCode = {};
-
 // What to look for in menu titles to replace with the application name.
 static NSString* const kAppName = @"APP_NAME";
 
@@ -62,7 +60,7 @@ static NSString* const kAppName = @"APP_NAME";
  * Keys are the logical key ids of matching trigger keys.
  */
 static NSDictionary<NSNumber*, NSNumber*>* GetMacOsSpecialKeys() {
-  return @{
+  static NSDictionary<NSNumber*, NSNumber*>* const keys = @{
     @0x00100000008 : [NSNumber numberWithInt:NSBackspaceCharacter],
     @0x00100000009 : [NSNumber numberWithInt:NSTabCharacter],
     @0x0010000000a : [NSNumber numberWithInt:NSNewlineCharacter],
@@ -103,6 +101,7 @@ static NSDictionary<NSNumber*, NSNumber*>* GetMacOsSpecialKeys() {
     @0x00100000307 : @0xf72d,  // PageDown
     @0x0010000001b : @0x001B,  // Escape
   };
+  return keys;
 }
 
 /**
@@ -220,7 +219,7 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
 - (void)flutterMenuItemSelected:(id)sender;
 
 // Reconcile the existing NSMenu tree in place to match a re-sent representation,
-// reusing items by id (see the implementation).
+// reusing compatible items by position (see the implementation).
 - (void)reconcileMenu:(NSMenu*)menu withRepresentations:(NSArray*)reps;
 - (void)updateReconciledItem:(NSMenuItem*)item fromRepresentation:(NSDictionary*)rep;
 - (BOOL)item:(NSMenuItem*)item matchesKindOfRepresentation:(NSDictionary*)rep;
@@ -237,6 +236,9 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
 
   // This contains a copy of the default platform provided items.
   NSArray<NSMenuItem*>* _platformProvidedItems;
+  // Preserve AppKit's target, action, tag and representedObject on native
+  // copies. Weak keys let discarded items leave the table with the menu.
+  NSMapTable<NSMenuItem*, NSNumber*>* _platformProvidedTypes;
   // These are the menu delegates that will listen to open/close events for menu
   // items. This array holds them so they stay alive as long as the menu tree
   // they're attached to. The reconcile in -setMenus: keeps the ones for reused
@@ -256,7 +258,7 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
   self = [super init];
   if (self) {
     _channel = channel;
-    _platformProvidedItems = @[];
+    _platformProvidedTypes = [NSMapTable weakToStrongObjectsMapTable];
     _menuDelegates = [[NSMutableArray alloc] init];
     _menusBuilt = NO;
 
@@ -319,7 +321,7 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
   // of the default menu set. We can't just get the title to check, since that
   // is localized, and the contents of the menu aren't fixed (or even available).
   NSMenu* startingMenu = type == flutter::PlatformProvidedMenu::kServicesSubmenu
-                             ? [_platformProvidedItems[0] submenu]
+                             ? [_platformProvidedItems.firstObject submenu]
                              : nil;
   NSMenuItem* found = [self findProvidedMenuItem:startingMenu ofType:selectorTarget];
   // Return a copy because the original menu item might not have been removed
@@ -336,6 +338,9 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
     return representation[kShortcutCharacterKey];
   }
   NSNumber* triggerKeyId = representation[kShortcutTriggerKey];
+  if (triggerKeyId == nil) {
+    return @"";
+  }
   const NSDictionary<NSNumber*, NSNumber*>* specialKeys = GetMacOsSpecialKeys();
   NSNumber* trigger = specialKeys[triggerKeyId];
   if (trigger) {
@@ -355,8 +360,13 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
   }
   NSNumber* platformProvidedMenuId = representation[kPlatformProvidedMenuKey];
   if (platformProvidedMenuId) {
-    return [self
+    NSMenuItem* item = [self
         createPlatformProvidedMenu:(flutter::PlatformProvidedMenu)platformProvidedMenuId.intValue];
+    if (item) {
+      [_platformProvidedTypes setObject:platformProvidedMenuId forKey:item];
+      [self updateReconciledItem:item fromRepresentation:representation];
+    }
+    return item;
   }
   NSString* keyEquivalent = [self keyEquivalentFromRepresentation:representation];
 
@@ -443,13 +453,9 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
       if (menuItem == nil) {
         continue;
       }
-      menuItem.representedObject = self;
-      NSNumber* identifier = item[kIdKey];
-      FlutterMenuDelegate* delegate =
-          [[FlutterMenuDelegate alloc] initWithIdentifier:identifier.longLongValue
-                                                  channel:_channel];
-      [_menuDelegates addObject:delegate];
-      [menuItem submenu].delegate = delegate;
+      if (!item[kPlatformProvidedMenuKey]) {
+        menuItem.representedObject = self;
+      }
       [newMenu addItem:menuItem];
     }
     NSApp.mainMenu = newMenu;
@@ -509,16 +515,21 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
       itemIdx += 1;
       continue;
     }
+    NSMenuItem* fresh = [self menuItemFromFlutterRepresentation:rep];
+    if (fresh == nil) {
+      // An unavailable platform item consumes no position in the live menu.
+      repIdx += 1;
+      continue;
+    }
     if (item != nil) {
       // Kind changed at this position — replace this one item.
       [menu removeItemAtIndex:itemIdx];
     }
-    NSMenuItem* fresh = [self menuItemFromFlutterRepresentation:rep];
-    if (fresh != nil) {
+    if (menu == NSApp.mainMenu && !rep[kPlatformProvidedMenuKey]) {
       fresh.representedObject = self;
-      [menu insertItem:fresh atIndex:MIN(itemIdx, menu.numberOfItems)];
-      itemIdx += 1;
     }
+    [menu insertItem:fresh atIndex:itemIdx];
+    itemIdx += 1;
     repIdx += 1;
   }
   // Remove our trailing extras, keeping any AppKit view items.
@@ -531,16 +542,20 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
   }
 }
 
-// Whether |item| is the same KIND as |rep| describes (separator vs normal, and
-// submenu vs leaf), so it can be reused. Platform-provided items are static
-// AppKit copies matched purely by tag, so a provided rep is always reusable.
+// A native item can only represent the same native command. In particular,
+// retitling a native item as a Flutter action would keep its AppKit selector.
 - (BOOL)item:(NSMenuItem*)item matchesKindOfRepresentation:(NSDictionary*)rep {
   BOOL repIsDivider = [(NSNumber*)rep[kDividerKey] intValue] == YES;
   if (repIsDivider != item.isSeparatorItem) {
     return NO;
   }
-  if (repIsDivider || rep[kPlatformProvidedMenuKey] != nil) {
+  if (repIsDivider) {
     return YES;
+  }
+  NSNumber* nativeType = [_platformProvidedTypes objectForKey:item];
+  NSNumber* requestedType = rep[kPlatformProvidedMenuKey];
+  if (nativeType != nil || requestedType != nil) {
+    return [nativeType isEqual:requestedType];
   }
   NSArray* children = rep[kChildrenKey];
   BOOL repHasSubmenu = children != nil && children.count > 0;
@@ -553,17 +568,29 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
 // doesn't carry a checked state, so it may be set out-of-band by the application,
 // and reusing the item (rather than recreating it) preserves whatever was set.
 - (void)updateReconciledItem:(NSMenuItem*)item fromRepresentation:(NSDictionary*)rep {
-  if (item.isSeparatorItem || rep[kPlatformProvidedMenuKey] != nil) {
+  if (item.isSeparatorItem) {
     return;
   }
   // Guard every write so a reveal that changes nothing mutates nothing:
   // mutating a live NSMenu item (even to the same value) while it is tracking can
   // cancel tracking and dismiss the menu, so only write on an actual change.
+  NSNumber* enabled = rep[kEnabledKey];
+  if (enabled != nil && item.enabled != enabled.boolValue) {
+    item.enabled = enabled.boolValue;
+  }
+  if (rep[kPlatformProvidedMenuKey] != nil) {
+    return;
+  }
   NSString* appName = [NSRunningApplication currentApplication].localizedName;
   NSString* title = [rep[kLabelKey] stringByReplacingOccurrencesOfString:kAppName
                                                               withString:appName];
   if (title != nil && ![item.title isEqualToString:title]) {
     item.title = title;
+  }
+  NSString* tooltip = [rep[kTooltipKey] stringByReplacingOccurrencesOfString:kAppName
+                                                                 withString:appName];
+  if (item.toolTip != tooltip && ![item.toolTip isEqualToString:tooltip]) {
+    item.toolTip = tooltip;
   }
   // Refresh the accelerator too: a reused item keeps the keyEquivalent it was
   // created with, so an item whose logical identity moved into this position
@@ -578,10 +605,6 @@ static NSEventModifierFlags KeyEquivalentModifierMaskForModifiers(NSNumber* modi
                                : (NSEventModifierFlags)0;
   if (item.keyEquivalentModifierMask != mask) {
     item.keyEquivalentModifierMask = mask;
-  }
-  NSNumber* enabled = rep[kEnabledKey];
-  if (enabled != nil && item.enabled != enabled.boolValue) {
-    item.enabled = enabled.boolValue;
   }
   NSNumber* identifier = rep[kIdKey];
   if (identifier != nil) {

@@ -82,7 +82,8 @@ static NSString* const kAppBundleIdentifier = @"io.flutter.flutter.app";
 }
 
 - (BOOL)enableWideGamut {
-  return self.enableImpeller && DoesHardwareSupportWideGamut();
+  // The Skia Metal embedder also wraps our half-float surfaces.
+  return DoesHardwareSupportWideGamut();
 }
 
 - (BOOL)enableFlutterGPU {
