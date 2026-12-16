@@ -8,7 +8,9 @@
 #include <chrono>
 #include <thread>
 
+#include "flutter/fml/memory/ref_ptr.h"
 #include "flutter/shell/platform/android/android_rendering_selector.h"
+#include "flutter/shell/platform/android/android_surface_dynamic_impeller.h"
 #include "gtest/gtest.h"
 
 namespace flutter {
@@ -24,6 +26,18 @@ TEST(AndroidContextDynamicImpellerTest, ContextsAreNullBeforeSetup) {
   EXPECT_EQ(context->GetImpellerContext(), nullptr);
   EXPECT_EQ(context->GetGLContext(), nullptr);
   EXPECT_EQ(context->GetVKContext(), nullptr);
+}
+
+TEST(AndroidContextDynamicImpellerTest, TeardownDropsWindowPendingSelection) {
+  auto context = std::make_shared<AndroidContextDynamicImpeller>(
+      AndroidContext::ContextSettings{}, /*io_task_runner=*/nullptr);
+  AndroidSurfaceDynamicImpeller surface(context);
+  auto window = fml::MakeRefCounted<AndroidNativeWindow>(nullptr);
+  ASSERT_TRUE(surface.SetNativeWindow(window, nullptr));
+  EXPECT_FALSE(window->HasOneRef());
+  surface.TeardownOnScreenContext();
+  EXPECT_TRUE(window->HasOneRef());
+  EXPECT_FALSE(surface.IsExtendedRange());
 }
 
 TEST(AndroidContextDynamicImpellerTest, RenderingApiBlocksUntilBackendChosen) {

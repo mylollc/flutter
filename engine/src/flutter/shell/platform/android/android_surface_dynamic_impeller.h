@@ -22,7 +22,7 @@ namespace flutter {
 /// @brief An Impeller Android surface class that dynamically creates either an
 /// [AndroidSurfaceVKImpeller] or an [AndroidSurfaceGLImpeller].
 ///
-/// The backing surface is created the first time [CreateGPUSurface] is called.
+/// The backing surface is selected by [SetupImpellerSurface].
 class AndroidSurfaceDynamicImpeller : public AndroidSurface {
  public:
   explicit AndroidSurfaceDynamicImpeller(
@@ -70,6 +70,7 @@ class AndroidSurfaceDynamicImpeller : public AndroidSurface {
   std::shared_ptr<AndroidContextDynamicImpeller> android_context_;
   std::unique_ptr<AndroidSurfaceVKImpeller> vulkan_surface_;
   std::unique_ptr<AndroidSurfaceGLImpeller> gl_surface_;
+  // Held only until the concrete backend can take ownership.
   fml::RefPtr<AndroidNativeWindow> window_;
   std::shared_ptr<PlatformViewAndroidJNI> jni_facade_;
   bool is_valid_ = false;

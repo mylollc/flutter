@@ -33,6 +33,13 @@ TEST(ToolkitAndroidTest, GuardsAgainstZeroSizedDescriptors) {
   ASSERT_GT(desc.size.height, 0u);
 }
 
+TEST(ToolkitAndroidTest, SwapchainDescriptorWithoutHardwareBufferSupportQuery) {
+  DISABLE_ANDROID_PROC(AHardwareBuffer_isSupported);
+  auto desc = HardwareBufferDescriptor::MakeForSwapchainImage({100, 100});
+  EXPECT_EQ(desc.format, HardwareBufferFormat::kR8G8B8A8UNormInt);
+  EXPECT_FALSE(desc.IsAllocatable());
+}
+
 TEST(ToolkitAndroidTest, CanCreateHardwareBuffer) {
   if (!HardwareBuffer::IsAvailableOnPlatform()) {
     GTEST_SKIP() << "Hardware buffers are not supported on this platform.";

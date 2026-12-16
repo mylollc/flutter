@@ -52,8 +52,13 @@ static AHardwareBuffer_Desc ToAHardwareBufferDesc(
 }
 
 bool HardwareBufferDescriptor::IsAllocatable() const {
+  // AHardwareBuffer exists on API 26, but its support query arrived in API 29.
+  const auto& supported = GetProcTable().AHardwareBuffer_isSupported;
+  if (!supported) {
+    return false;
+  }
   const auto desc = ToAHardwareBufferDesc(*this);
-  return GetProcTable().AHardwareBuffer_isSupported(&desc) != 0u;
+  return supported(&desc) != 0u;
 }
 
 HardwareBuffer::HardwareBuffer(HardwareBufferDescriptor descriptor)

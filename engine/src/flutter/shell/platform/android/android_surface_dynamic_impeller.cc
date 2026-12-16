@@ -5,6 +5,7 @@
 #include "flutter/shell/platform/android/android_surface_dynamic_impeller.h"
 
 #include <memory>
+#include <utility>
 
 #include "flutter/fml/memory/ref_ptr.h"
 
@@ -21,6 +22,8 @@ bool AndroidSurfaceDynamicImpeller::IsValid() const {
 }
 
 void AndroidSurfaceDynamicImpeller::TeardownOnScreenContext() {
+  window_ = nullptr;
+  jni_facade_.reset();
   if (vulkan_surface_) {
     vulkan_surface_->TeardownOnScreenContext();
   } else if (gl_surface_) {
@@ -31,21 +34,18 @@ void AndroidSurfaceDynamicImpeller::TeardownOnScreenContext() {
 std::unique_ptr<Surface> AndroidSurfaceDynamicImpeller::CreateGPUSurface(
     GrDirectContext* gr_context) {
   if (vulkan_surface_) {
-    if (window_) {
-      vulkan_surface_->SetNativeWindow(window_, jni_facade_);
-    }
     return vulkan_surface_->CreateGPUSurface(gr_context);
   }
   if (gl_surface_) {
-    if (window_) {
-      gl_surface_->SetNativeWindow(window_, jni_facade_);
-    }
     return gl_surface_->CreateGPUSurface(gr_context);
   }
   return nullptr;
 }
 
 void AndroidSurfaceDynamicImpeller::SetupImpellerSurface() {
+  if (vulkan_surface_ || gl_surface_) {
+    return;
+  }
   // This runs on the raster thread as part of |SetupImpellerContext|, so the
   // contexts are read directly instead of going through |RenderingApi|, which
   // blocks until that very setup completes.
@@ -55,6 +55,12 @@ void AndroidSurfaceDynamicImpeller::SetupImpellerSurface() {
     gl_surface_ = std::make_unique<AndroidSurfaceGLImpeller>(gl_context);
   } else {
     FML_UNREACHABLE();
+  }
+  // Overlay windows can arrive before backend selection. Transfer the pending
+  // window once so recreating the GPU surface cannot reinstall an old window.
+  if (window_) {
+    SetNativeWindow(std::move(window_), jni_facade_);
+    jni_facade_.reset();
   }
 }
 
@@ -92,12 +98,12 @@ bool AndroidSurfaceDynamicImpeller::SetNativeWindow(
     fml::RefPtr<AndroidNativeWindow> window,
     const std::shared_ptr<PlatformViewAndroidJNI>& jni_facade) {
   if (vulkan_surface_) {
-    return vulkan_surface_->SetNativeWindow(window, jni_facade);
+    return vulkan_surface_->SetNativeWindow(std::move(window), jni_facade);
   }
   if (gl_surface_) {
-    return gl_surface_->SetNativeWindow(window, jni_facade);
+    return gl_surface_->SetNativeWindow(std::move(window), jni_facade);
   }
-  window_ = window;
+  window_ = std::move(window);
   jni_facade_ = jni_facade;
   return true;
 }
