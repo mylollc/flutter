@@ -298,7 +298,12 @@ public class FlutterJNI {
    */
   @UiThread
   public void setHdrHeadroom(double ratio) {
+    ensureRunningOnMainThread();
     nativeSetHdrHeadroom(ratio);
+    // Apply the new dataspace even when a static image is on screen.
+    if (isAttached()) {
+      scheduleFrame();
+    }
   }
 
   /**

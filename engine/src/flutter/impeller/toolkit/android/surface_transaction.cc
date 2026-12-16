@@ -125,9 +125,11 @@ bool SurfaceTransaction::SetContents(const SurfaceControl* control,
   const auto& procs = GetProcTable();
   const float ratio = GetExtendedRangeBrightnessRatio();
   if (procs.ASurfaceTransaction_setBufferDataSpace) {
-    // Gamma-encoded extended sRGB preserves highlights above SDR white.
+    // Some displays dim SDR white whenever the dataspace advertises HDR.
+    // Keep the F16 swapchain and signal extended range only for HDR frames.
     procs.ASurfaceTransaction_setBufferDataSpace(
-        transaction_.get().tx, control->GetHandle(), ADATASPACE_SCRGB);
+        transaction_.get().tx, control->GetHandle(),
+        ratio > 1.0f ? ADATASPACE_SCRGB : ADATASPACE_SRGB);
   }
   if (procs.ASurfaceTransaction_setExtendedRangeBrightness) {
     // API 34+ maps the buffer's range to the display's available headroom.
