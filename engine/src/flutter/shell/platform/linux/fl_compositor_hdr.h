@@ -8,6 +8,7 @@
 #include <gtk/gtk.h>
 
 #include "flutter/shell/platform/embedder/embedder.h"
+#include "flutter/shell/platform/linux/fl_framebuffer.h"
 #include "flutter/shell/platform/linux/fl_subsurface.h"
 #include "flutter/shell/platform/linux/public/flutter_linux/fl_engine.h"
 
@@ -38,6 +39,14 @@ gboolean fl_compositor_hdr_present_layers(FlCompositorHDR* compositor,
                                           const FlutterLayer** layers,
                                           size_t layers_count,
                                           gint scale);
+
+// On persistent import failure, draw the F16 layers to the SDR EGL window
+// instead. Both calls run on the raster thread under the frame mutex.
+gboolean fl_compositor_hdr_uses_sdr(FlCompositorHDR* compositor);
+void fl_compositor_hdr_composite_sdr(FlCompositorHDR* compositor,
+                                     const FlutterLayer** layers,
+                                     size_t layers_count,
+                                     FlFramebuffer* framebuffer);
 
 // Display peak divided by SDR reference white, in thousandths (1000 = SDR).
 gint fl_compositor_hdr_get_headroom_milli(FlCompositorHDR* compositor);

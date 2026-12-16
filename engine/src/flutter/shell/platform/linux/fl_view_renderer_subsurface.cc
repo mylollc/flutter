@@ -57,6 +57,7 @@ struct _FlViewRendererSubsurface {
   // lifecycle, replacing only the EGL window and composition pass.
   gboolean hdr_requested;
   gboolean hdr_first_frame_posted;
+  gboolean hdr_retry_pending;
   FlCompositorHDR* hdr;
 
   // Combines layers into a frame.
@@ -99,7 +100,9 @@ static void wait_for_frame(FlViewRendererSubsurface* self,
                            size_t width,
                            size_t height) {
   gint64 expiry_time = g_get_monotonic_time() + kRenderTimeoutMicroseconds;
-  while (true) {
+  // A new DMA-BUF import needs the GTK loop to dispatch its response.
+  // Waiting for that frame here would stall each resize until timeout.
+  while (!self->hdr_retry_pending) {
     if (self->presented_width == width && self->presented_height == height) {
       break;
     }
@@ -387,6 +390,7 @@ static void fl_view_renderer_subsurface_unrealize(GtkWidget* widget) {
   clear_subsurface(self);
   g_clear_object(&self->hdr);
   self->hdr_first_frame_posted = FALSE;
+  self->hdr_retry_pending = FALSE;
   self->parent_surface = nullptr;
   self->parent_surface_id = 0;
   g_mutex_unlock(&self->frame_mutex);
@@ -518,6 +522,8 @@ static void fl_view_renderer_subsurface_present_layers(
     // window swap or GPU wait, so the surface cannot be replaced mid-commit.
     const gboolean presented = fl_compositor_hdr_present_layers(
         self->hdr, layers, layers_count, self->subsurface_scale);
+    self->hdr_retry_pending =
+        !presented && !fl_compositor_hdr_uses_sdr(self->hdr);
     if (presented) {
       self->presented_width = width;
       self->presented_height = height;
@@ -527,10 +533,14 @@ static void fl_view_renderer_subsurface_present_layers(
         self->hdr_first_frame_posted = TRUE;
         g_idle_add(frame_presented_cb, g_object_ref(self));
       }
-      fl_task_runner_stop_wait(self->task_runner);
     }
-    g_mutex_unlock(&self->frame_mutex);
-    return;
+    if (presented || self->hdr_retry_pending) {
+      fl_task_runner_stop_wait(self->task_runner);
+      g_mutex_unlock(&self->frame_mutex);
+      return;
+    }
+    // Persistent allocation failure. Present this very frame via EGL below
+    // so GTK receives its first-frame signal even if the app is now idle.
   }
 
   if (width > 0 && height > 0) {
@@ -553,8 +563,13 @@ static void fl_view_renderer_subsurface_present_layers(
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,
                       fl_framebuffer_get_id(self->framebuffer));
 
-    fl_compositor_opengl_composite_layers(self->compositor, layers,
-                                          layers_count);
+    if (self->hdr != nullptr && layers_count > 0) {
+      fl_compositor_hdr_composite_sdr(self->hdr, layers, layers_count,
+                                      self->framebuffer);
+    } else {
+      fl_compositor_opengl_composite_layers(self->compositor, layers,
+                                            layers_count);
+    }
 
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, saved_draw_framebuffer_binding);
   }

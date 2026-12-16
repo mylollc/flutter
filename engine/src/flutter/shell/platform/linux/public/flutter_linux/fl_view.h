@@ -151,6 +151,8 @@ double fl_view_get_display_headroom(FlView* view);
  *
  * This is not the same question as fl_view_get_display_headroom: the HDR
  * compositor can be active on an SDR output, where the headroom is 1.0.
+ * If buffer import fails after startup, the presenter converts those same
+ * linear backing stores to sRGB and reports 1.0 headroom.
  *
  * Returns: %TRUE if the HDR compositor is presenting this view.
  */

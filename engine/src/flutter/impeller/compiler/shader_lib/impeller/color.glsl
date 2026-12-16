@@ -64,18 +64,21 @@ f16vec4 IPHalfPremultiply(f16vec4 color) {
 /// source match impeller::ColorSpace. This branch is uniform across the draw:
 /// the ordinary sRGB path skips the matrix and both transfer functions.
 vec4 IPConvertTextureColor(vec4 sampled, float source) {
-  if (source == 0.0) {
+  const float kSRGB = 0.0;
+  const float kDisplayP3 = 1.0;
+  const float kLinearDisplayP3 = 2.0;
+  if (source == kSRGB) {
     return sampled;
   }
   // Gamut conversion is linear. Decode gamma-encoded Display P3 first.
   highp vec3 rgb = IPUnpremultiply(sampled).rgb;
-  if (source == 1.0) {
+  if (source == kDisplayP3) {
     highp vec3 v = abs(rgb);
     rgb = sign(rgb) * mix(v / 12.92,
                           pow((v + 0.055) / 1.055, vec3(2.4)),
                           step(vec3(0.04045), v));
   }
-  if (source == 1.0 || source == 2.0) {
+  if (source == kDisplayP3 || source == kLinearDisplayP3) {
     // Linear Display P3 to linear sRGB, both with a D65 white point.
     rgb = vec3(dot(vec3(1.2249401, -0.2249402, 0.0), rgb),
                dot(vec3(-0.0420569, 1.0420571, 0.0), rgb),

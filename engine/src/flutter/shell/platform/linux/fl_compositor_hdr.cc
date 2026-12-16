@@ -73,8 +73,9 @@ typedef struct _HdrBuffer {
   EGLImageKHR image;
   GLuint texture;
   GLuint fbo;
+  struct zwp_linux_buffer_params_v1* params;  // Pending asynchronous import.
   struct wl_buffer* buffer;
-  gboolean busy;  // Protected by mutex until wl_buffer.release.
+  gboolean busy;  // Protected by dispatch_mutex until wl_buffer.release.
 } HdrBuffer;
 
 // One wl_output we bound (with its color-management extension object). The
@@ -84,6 +85,7 @@ typedef struct _HdrBuffer {
 typedef struct _HdrOutput {
   struct _FlCompositorHDR* owner;
   uint32_t global_name;  // wl_registry name, for global_remove matching
+  uint64_t enter_order;  // Zero when the surface is outside this output.
   struct wl_output* output;
   struct wp_color_management_output_v1* cm_output;
 } HdrOutput;
@@ -112,6 +114,7 @@ struct _FlCompositorHDR {
   struct wp_color_management_surface_v1* cm_surface;
   GPtrArray* outputs;         // HdrOutput*
   HdrOutput* current_output;  // output the surface is on (default: first)
+  uint64_t enter_count;
 
   // Advertised manager capabilities we require.
   gboolean cap_parametric;
@@ -153,6 +156,7 @@ struct _FlCompositorHDR {
   // advanced by queue dispatch — blocking at setup, per-frame drains after).
   struct wp_image_description_v1* pending_desc;
   struct wp_image_description_info_v1* pending_info;
+  uint32_t pending_output_name;
   uint32_t pend_min_lum, pend_max_lum, pend_ref_lum;
   gboolean pend_lum_got;
   gboolean reread_needed;  // change arrived while a read was in flight
@@ -166,10 +170,13 @@ struct _FlCompositorHDR {
   // Warn once per allocation failure episode.
   gboolean alloc_warned;
   guint allocation_retries;
+  gint64 retry_after;
+  gboolean sdr_fallback;
 
   // Present-shader objects associated with the raster EGL context.
   GLuint program;
   GLint scale_location;
+  GLint encode_srgb_location;
   GLint dst_offset_location;
   GLint dst_scale_location;
   GLuint vertex_buffer;
@@ -213,6 +220,22 @@ static void hdr_output_add(FlCompositorHDR* self,
                            struct wl_output* output);
 static void hdr_output_free(gpointer data);
 
+static void select_remaining_output(FlCompositorHDR* self) {
+  HdrOutput* best = nullptr;
+  for (guint i = 0; i < self->outputs->len; ++i) {
+    auto* output = static_cast<HdrOutput*>(g_ptr_array_index(self->outputs, i));
+    if (!best || output->enter_order > best->enter_order) {
+      best = output;
+    }
+  }
+  // If the window has left all monitors, retain the last valid profile until
+  // the next enter. Unplugging that output requires choosing another one.
+  if (!self->current_output || (best && best->enter_order != 0)) {
+    self->current_output = best;
+    hdr_start_output_read(self);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // registry
 // ---------------------------------------------------------------------------
@@ -223,8 +246,7 @@ static void registry_global(void* data,
                             uint32_t version) {
   FlCompositorHDR* self = FL_COMPOSITOR_HDR(data);
   if (strcmp(iface, "zwp_linux_dmabuf_v1") == 0 && version >= 3) {
-    // Modifier events arrived in v3. Require explicit F16 linear support
-    // before issuing create_immed, which may otherwise be a protocol error.
+    // Modifier events arrived in v3. Require explicit F16 linear support.
     uint32_t v = 3;
     self->dmabuf = static_cast<struct zwp_linux_dmabuf_v1*>(
         wl_registry_bind(reg, name, &zwp_linux_dmabuf_v1_interface, v));
@@ -259,13 +281,8 @@ static void registry_global_remove(void* data,
     gboolean was_current = (self->current_output == o);
     g_ptr_array_remove_index(self->outputs, i);  // frees via hdr_output_free
     if (was_current) {
-      self->current_output =
-          self->outputs->len > 0
-              ? static_cast<HdrOutput*>(g_ptr_array_index(self->outputs, 0))
-              : nullptr;
-      if (self->current_output != nullptr) {
-        hdr_start_output_read(self);
-      }
+      self->current_output = nullptr;
+      select_remaining_output(self);
     }
     return;
   }
@@ -515,6 +532,13 @@ static void info_done(void* data, struct wp_image_description_info_v1* info) {
     self->pending_desc = nullptr;
   }
 
+  // A window can leave the queried output before its response arrives.
+  if (!self->current_output ||
+      self->current_output->global_name != self->pending_output_name) {
+    self->reread_needed = FALSE;
+    hdr_start_output_read(self);
+    return;
+  }
   if (self->pend_lum_got && self->pend_max_lum > 0 && self->pend_ref_lum > 0) {
     gboolean changed = self->pend_min_lum != self->out_min_lum ||
                        self->pend_max_lum != self->out_max_lum ||
@@ -587,12 +611,15 @@ static void hdr_output_add(FlCompositorHDR* self,
   g_ptr_array_add(self->outputs, o);
   if (self->current_output == nullptr) {
     self->current_output = o;
+    if (self->surface_desc) {
+      hdr_start_output_read(self);  // First output after unplugging them all.
+    }
   }
 }
 
 // Begin (or queue) a read of the current output's image description.
 static void hdr_start_output_read(FlCompositorHDR* self) {
-  if (self->current_output == nullptr ||
+  if (self->sdr_fallback || self->current_output == nullptr ||
       self->current_output->cm_output == nullptr) {
     return;
   }
@@ -600,6 +627,7 @@ static void hdr_start_output_read(FlCompositorHDR* self) {
     self->reread_needed = TRUE;
     return;
   }
+  self->pending_output_name = self->current_output->global_name;
   self->pending_desc = wp_color_management_output_v1_get_image_description(
       self->current_output->cm_output);
   wp_image_description_v1_add_listener(self->pending_desc, &desc_listener,
@@ -648,6 +676,7 @@ static void surface_enter(void* data,
   for (guint i = 0; i < self->outputs->len; i++) {
     HdrOutput* o = static_cast<HdrOutput*>(g_ptr_array_index(self->outputs, i));
     if (o->output == output) {
+      o->enter_order = ++self->enter_count;
       if (self->current_output != o) {
         self->current_output = o;
         hdr_start_output_read(self);
@@ -658,7 +687,19 @@ static void surface_enter(void* data,
 }
 static void surface_leave(void* data,
                           struct wl_surface* surface,
-                          struct wl_output* output) {}
+                          struct wl_output* output) {
+  auto* self = FL_COMPOSITOR_HDR(data);
+  for (guint i = 0; i < self->outputs->len; ++i) {
+    auto* o = static_cast<HdrOutput*>(g_ptr_array_index(self->outputs, i));
+    if (o->output == output) {
+      o->enter_order = 0;
+      if (self->current_output == o) {
+        select_remaining_output(self);
+      }
+      return;
+    }
+  }
+}
 static const struct wl_surface_listener surface_listener = {surface_enter,
                                                             surface_leave};
 
@@ -694,6 +735,7 @@ static void hdr_buffer_free(HdrBuffer* b, gboolean have_gl) {
       destroy_image(b->dpy, b->image);
     }
   }
+  g_clear_pointer(&b->params, zwp_linux_buffer_params_v1_destroy);
   if (b->buffer) {
     wl_buffer_destroy(b->buffer);
   }
@@ -703,17 +745,14 @@ static void hdr_buffer_free(HdrBuffer* b, gboolean have_gl) {
   g_free(b);
 }
 
-// wl_buffer.release — dispatched on the raster thread (queue drained in
-// present_layers). Clears `busy`; a retired buffer's GL objects are freed later
-// in hdr_sweep_retired (raster thread), where the owning GL context is current.
+// Releases can arrive on either thread. Retired slots are freed later on
+// the raster thread where the owning GL context is current.
 static void buffer_release(void* data, struct wl_buffer* buffer) {
   HdrBuffer* b = static_cast<HdrBuffer*>(data);
   FlCompositorHDR* self = b->owner;
-  g_mutex_lock(&self->mutex);
   b->busy = FALSE;
   gboolean retry = self->retry_on_release;
   self->retry_on_release = FALSE;
-  g_mutex_unlock(&self->mutex);
   if (retry) {
     // Never block a full ring, but don't lose the final frame of an animation.
     schedule_frame(self);
@@ -721,16 +760,39 @@ static void buffer_release(void* data, struct wl_buffer* buffer) {
 }
 static const struct wl_buffer_listener buffer_listener = {buffer_release};
 
+// Import can fail even for an advertised format. The asynchronous protocol
+// reports a recoverable failure instead of disconnecting the entire client.
+// Callbacks and slot destruction are serialized by dispatch_mutex.
+static void buffer_created(void* data,
+                           struct zwp_linux_buffer_params_v1* params,
+                           struct wl_buffer* buffer) {
+  auto* b = static_cast<HdrBuffer*>(data);
+  zwp_linux_buffer_params_v1_destroy(params);
+  b->params = nullptr;
+  b->buffer = buffer;
+  if (buffer) {
+    wl_buffer_add_listener(buffer, &buffer_listener, b);
+  }
+  if (b->owner->queue_source_id != 0) {
+    schedule_frame(b->owner);
+  }
+}
+
+static void buffer_failed(void* data,
+                          struct zwp_linux_buffer_params_v1* params) {
+  buffer_created(data, params, nullptr);
+}
+
+static const struct zwp_linux_buffer_params_v1_listener params_listener = {
+    buffer_created, buffer_failed};
+
 // Free retired buffers the compositor has released. Raster-thread-only (GL
 // deletes need the raster context); called from present_layers.
 static void hdr_sweep_retired(FlCompositorHDR* self) {
   for (GList* l = self->retired; l != nullptr;) {
     GList* next = l->next;
     HdrBuffer* b = static_cast<HdrBuffer*>(l->data);
-    g_mutex_lock(&self->mutex);
-    gboolean busy = b->busy;
-    g_mutex_unlock(&self->mutex);
-    if (!busy) {
+    if (!b->busy) {
       self->retired = g_list_delete_link(self->retired, l);
       hdr_buffer_free(b, TRUE);
     }
@@ -822,22 +884,18 @@ static HdrBuffer* hdr_buffer_new(FlCompositorHDR* self, size_t w, size_t h) {
     hdr_buffer_free(b, TRUE);
     return nullptr;
   }
-  struct zwp_linux_buffer_params_v1* params =
-      zwp_linux_dmabuf_v1_create_params(self->dmabuf);
-  zwp_linux_buffer_params_v1_add(params, fd_wl, 0, offset, stride, 0, 0);
-  b->buffer = zwp_linux_buffer_params_v1_create_immed(
-      params, w, h, FL_DRM_FORMAT_ABGR16161616F, 0);
-  zwp_linux_buffer_params_v1_destroy(params);
-  close(fd_wl);
-  if (!b->buffer) {
-    if (!self->alloc_warned) {
-      self->alloc_warned = TRUE;
-      g_warning("FlCompositorHDR: zwp_linux_buffer_params create_immed failed");
-    }
+  b->params = zwp_linux_dmabuf_v1_create_params(self->dmabuf);
+  if (!b->params) {
+    close(fd_wl);
     hdr_buffer_free(b, TRUE);
     return nullptr;
   }
-  wl_buffer_add_listener(b->buffer, &buffer_listener, b);
+  zwp_linux_buffer_params_v1_add_listener(b->params, &params_listener, b);
+  zwp_linux_buffer_params_v1_add(b->params, fd_wl, 0, offset, stride, 0, 0);
+  close(fd_wl);
+  zwp_linux_buffer_params_v1_create(b->params, w, h,
+                                    FL_DRM_FORMAT_ABGR16161616F, 0);
+  wl_display_flush(self->display);
   return b;
 }
 
@@ -925,6 +983,34 @@ static size_t hdr_round_up_dim(size_t dim) {
   return (dim + 255) & ~(size_t)255;
 }
 
+static void hdr_release_buffers(FlCompositorHDR* self, gboolean have_gl) {
+  for (auto*& b : self->ring) {
+    hdr_buffer_free(b, have_gl);
+    b = nullptr;
+  }
+  for (GList* l = self->retired; l; l = l->next) {
+    hdr_buffer_free(static_cast<HdrBuffer*>(l->data), have_gl);
+  }
+  g_clear_pointer(&self->retired, g_list_free);
+}
+
+// Keep the engine's linear F16 contract. Dart shaders and cached Skia surfaces
+// already rely on it. The ordinary EGL window will receive encoded sRGB.
+static void hdr_fallback_to_sdr(FlCompositorHDR* self) {
+  g_warning("FlCompositorHDR: persistent buffer failure, using SDR presentation");
+  self->sdr_fallback = TRUE;
+  // Destroying these objects resets their state on the next surface commit.
+  g_clear_pointer(&self->viewport, wp_viewport_destroy);
+  g_clear_pointer(&self->cm_surface, wp_color_management_surface_v1_destroy);
+  g_clear_pointer(&self->surface_desc_pending, wp_image_description_v1_destroy);
+  g_clear_pointer(&self->surface_desc, wp_image_description_v1_destroy);
+  g_clear_pointer(&self->pending_info, wp_image_description_info_v1_destroy);
+  g_clear_pointer(&self->pending_desc, wp_image_description_v1_destroy);
+  hdr_release_buffers(self, TRUE);
+  g_atomic_int_set(&self->headroom_milli, 1000);
+  hdr_schedule_headroom_notify(self);
+}
+
 // Reuse a size class during interactive resize. A window that has shrunk
 // substantially should not retain three full-screen F16 buffers indefinitely.
 static HdrBuffer* hdr_acquire_buffer(FlCompositorHDR* self,
@@ -953,32 +1039,56 @@ static HdrBuffer* hdr_acquire_buffer(FlCompositorHDR* self,
   }
   hdr_sweep_retired(self);
 
-  // Allocate slots on demand. At 4K each slot costs about 64 MiB.
-  g_mutex_lock(&self->mutex);
-  for (HdrBuffer*& b : self->ring) {
-    if (b && b->busy) {
-      continue;
-    }
-    g_mutex_unlock(&self->mutex);
+  // Allocate slots on demand. Prefer any reusable one to a pending import
+  // or a new allocation. At 4K each slot costs about 64 MiB.
+  HdrBuffer** empty = nullptr;
+  bool pending = false;
+  bool failed = false;
+  self->retry_on_release = FALSE;
+  for (auto*& b : self->ring) {
     if (!b) {
-      b = hdr_buffer_new(self, w, h);
-      if (!b) {
-        // A transient allocation failure can affect the very first frame.
-        // Retry with bounded backoff, never spin in the renderer.
-        if (self->allocation_retries < 3) {
-          g_timeout_add_full(
-              G_PRIORITY_DEFAULT, 100u << self->allocation_retries++,
-              schedule_frame_idle, g_object_ref(self->engine), g_object_unref);
-        }
-        return nullptr;
-      }
+      empty = &b;
+    } else if (b->params) {
+      pending = true;
+    } else if (!b->buffer) {
+      // Import failed. The private queue only marks the result. GL resources
+      // are freed here on the raster thread.
+      hdr_buffer_free(b, TRUE);
+      b = nullptr;
+      empty = &b;
+      failed = true;
+    } else if (!b->busy) {
       self->allocation_retries = 0;
+      self->retry_after = 0;
       self->alloc_warned = FALSE;
+      b->busy = TRUE;
+      return b;
     }
-    return b;
   }
-  self->retry_on_release = TRUE;
-  g_mutex_unlock(&self->mutex);
+  if (pending) {
+    return nullptr;  // The import listener requests a new frame.
+  }
+  if (!empty) {
+    self->retry_on_release = TRUE;
+    return nullptr;
+  }
+  if (self->retry_after && g_get_monotonic_time() < self->retry_after) {
+    return nullptr;
+  }
+  if (!failed) {
+    *empty = hdr_buffer_new(self, w, h);
+    if (*empty) {
+      return nullptr;  // Wait for created/failed without blocking raster.
+    }
+  }
+  if (self->allocation_retries < 3) {
+    const guint delay_ms = 100u << self->allocation_retries++;
+    self->retry_after = g_get_monotonic_time() + delay_ms * 1000;
+    g_timeout_add_full(G_PRIORITY_DEFAULT, delay_ms, schedule_frame_idle,
+                       g_object_ref(self->engine), g_object_unref);
+  } else {
+    hdr_fallback_to_sdr(self);
+  }
   return nullptr;
 }
 
@@ -1013,11 +1123,19 @@ static const char* present_fragment_src =
     "\n"
     "uniform sampler2D texture;\n"
     "uniform float out_scale;\n"
+    "uniform bool encode_srgb;\n"
     "varying vec2 texcoord;\n"
     "\n"
     "void main() {\n"
     "  vec4 c = texture2D(texture, texcoord);\n"
-    "  gl_FragColor = vec4(c.rgb * out_scale, c.a);\n"
+    "  if (encode_srgb) {\n"
+    "    vec3 rgb = clamp(c.rgb / max(c.a, 0.000001), 0.0, 1.0);\n"
+    "    vec3 high = 1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055;\n"
+    "    rgb = mix(12.92 * rgb, high, step(vec3(0.0031308), rgb));\n"
+    "    gl_FragColor = vec4(rgb * c.a, c.a);\n"
+    "  } else {\n"
+    "    gl_FragColor = vec4(c.rgb * out_scale, c.a);\n"
+    "  }\n"
     "}\n";
 
 static gchar* hdr_get_shader_log(GLuint shader) {
@@ -1076,6 +1194,7 @@ static gboolean hdr_program_ensure(FlCompositorHDR* self) {
 
   self->program = program;
   self->scale_location = glGetUniformLocation(program, "out_scale");
+  self->encode_srgb_location = glGetUniformLocation(program, "encode_srgb");
   self->dst_offset_location = glGetUniformLocation(program, "dst_offset");
   self->dst_scale_location = glGetUniformLocation(program, "dst_scale");
   GLint texture_location = glGetUniformLocation(program, "texture");
@@ -1129,7 +1248,7 @@ static gboolean hdr_program_ensure(FlCompositorHDR* self) {
 static void hdr_present_draw(FlCompositorHDR* self,
                              const FlutterLayer** layers,
                              size_t layers_count,
-                             HdrBuffer* dst,
+                             GLuint dst_fbo,
                              float present_scale,
                              size_t w,
                              size_t h) {
@@ -1182,11 +1301,15 @@ static void hdr_present_draw(FlCompositorHDR* self,
   }
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst->fbo);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst_fbo);
   glViewport(0, 0, w, h);
 
   glUseProgram(self->program);
-  glUniform1f(self->scale_location, present_scale);
+  if (self->sdr_fallback) {
+    glUniform1i(self->encode_srgb_location, GL_TRUE);
+  } else {
+    glUniform1f(self->scale_location, present_scale);
+  }
 
   glBindSampler(0, 0);  // texture-object params (NEAREST), not a sampler's
 
@@ -1220,8 +1343,11 @@ static void hdr_present_draw(FlCompositorHDR* self,
     double ly = layer->offset.y;
     double lw = layer->size.width;
     double lh = layer->size.height;
-    glUniform2f(self->dst_offset_location, lx / w, ly / h);
-    glUniform2f(self->dst_scale_location, lw / w, lh / h);
+    // The SDR EGL window takes bottom-row-first GL pixels, unlike DMA-BUF.
+    glUniform2f(self->dst_offset_location, lx / w,
+                self->sdr_fallback ? 1.0 - ly / h : ly / h);
+    glUniform2f(self->dst_scale_location, lw / w,
+                self->sdr_fallback ? -lh / h : lh / h);
     glBindTexture(GL_TEXTURE_2D, fl_framebuffer_get_texture_id(src));
     glDrawArrays(GL_TRIANGLES, 0, 6);
   }
@@ -1263,6 +1389,20 @@ static void hdr_present_draw(FlCompositorHDR* self,
   }
 }
 
+gboolean fl_compositor_hdr_uses_sdr(FlCompositorHDR* self) {
+  return self->sdr_fallback;
+}
+
+void fl_compositor_hdr_composite_sdr(FlCompositorHDR* self,
+                                     const FlutterLayer** layers,
+                                     size_t layers_count,
+                                     FlFramebuffer* framebuffer) {
+  hdr_present_draw(self, layers, layers_count,
+                   fl_framebuffer_get_id(framebuffer), 1.0f,
+                   fl_framebuffer_get_width(framebuffer),
+                   fl_framebuffer_get_height(framebuffer));
+}
+
 // Commit to the same Wayland subsurface as the standard renderer. The
 // renderer handles reparenting and synchronizes the subsurface during resize.
 // A single draw performs the layer composition, Y flip and luminance scaling.
@@ -1270,7 +1410,7 @@ gboolean fl_compositor_hdr_present_layers(FlCompositorHDR* self,
                                           const FlutterLayer** layers,
                                           size_t layers_count,
                                           gint scale) {
-  if (self->surface == nullptr) {
+  if (self->sdr_fallback || self->surface == nullptr) {
     return FALSE;
   }
   if (layers_count == 0) {
@@ -1297,18 +1437,15 @@ gboolean fl_compositor_hdr_present_layers(FlCompositorHDR* self,
     self->description_dirty = FALSE;
   }
   const float present_scale = self->present_scale;
-  g_mutex_unlock(&self->dispatch_mutex);
   HdrBuffer* b = hdr_acquire_buffer(self, w, h);
+  g_mutex_unlock(&self->dispatch_mutex);
   if (!b) {
     return FALSE;
   }
-  hdr_present_draw(self, layers, layers_count, b, present_scale, w, h);
+  hdr_present_draw(self, layers, layers_count, b->fbo, present_scale, w, h);
   // Submit before attaching. DMA-BUF implicit synchronization makes the
   // compositor wait on the GPU fence without a client-side glFinish().
   glFlush();
-  g_mutex_lock(&self->mutex);
-  b->busy = TRUE;
-  g_mutex_unlock(&self->mutex);
   if (self->viewport) {
     wp_viewport_set_source(self->viewport, 0, 0, wl_fixed_from_int(w),
                            wl_fixed_from_int(h));
@@ -1415,8 +1552,10 @@ static gboolean hdr_setup(FlCompositorHDR* self,
   if (!probe) {
     return FALSE;
   }
-  hdr_buffer_free(probe, TRUE);
+  // Overlap the import with shader compilation and the roundtrip for the
+  // initial surface description. No extra Wayland roundtrip per buffer.
   if (!hdr_program_ensure(self)) {
+    hdr_buffer_free(probe, TRUE);
     return FALSE;
   }
 
@@ -1428,9 +1567,17 @@ static gboolean hdr_setup(FlCompositorHDR* self,
   // max nits, brighter clamps at the panel peak.
   self->cm_surface = wp_color_manager_v1_get_surface(self->cm, self->surface);
   hdr_retag_surface(self);
-  for (int guard = 0; self->surface_desc_pending != nullptr && guard < 8;
-       guard++) {
-    wl_display_roundtrip_queue(self->display, self->queue);
+  for (int guard = 0;
+       (self->surface_desc_pending || probe->params) && guard < 8; guard++) {
+    if (wl_display_roundtrip_queue(self->display, self->queue) < 0) {
+      break;
+    }
+  }
+  const bool imported = probe->buffer != nullptr;
+  hdr_buffer_free(probe, TRUE);
+  if (!imported) {
+    g_warning("FlCompositorHDR: compositor rejected the F16 probe buffer");
+    return FALSE;
   }
   if (self->surface_desc == nullptr) {
     g_warning("FlCompositorHDR: extended-linear image description not ready");
@@ -1469,7 +1616,10 @@ void fl_compositor_hdr_set_subsurface(FlCompositorHDR* self,
   g_clear_pointer(&self->cm_surface, wp_color_management_surface_v1_destroy);
   g_clear_pointer(&self->viewport, wp_viewport_destroy);
   self->surface = nullptr;
-  if (subsurface == nullptr) {
+  for (guint i = 0; i < self->outputs->len; ++i) {
+    static_cast<HdrOutput*>(g_ptr_array_index(self->outputs, i))->enter_order = 0;
+  }
+  if (subsurface == nullptr || self->sdr_fallback) {
     return;
   }
 
@@ -1506,13 +1656,7 @@ static void fl_compositor_hdr_dispose(GObject* object) {
   gboolean have_gl = self->opengl_manager != nullptr &&
                      fl_opengl_manager_make_current(self->opengl_manager) &&
                      eglGetCurrentContext() != EGL_NO_CONTEXT;
-  for (int i = 0; i < kRingSize; i++) {
-    hdr_buffer_free(self->ring[i], have_gl);
-    self->ring[i] = nullptr;
-  }
-  for (GList* l = self->retired; l; l = l->next) {
-    hdr_buffer_free(static_cast<HdrBuffer*>(l->data), have_gl);
-  }
+  hdr_release_buffers(self, have_gl);
   if (have_gl) {
     if (self->program != 0) {
       glDeleteProgram(self->program);
@@ -1527,7 +1671,6 @@ static void fl_compositor_hdr_dispose(GObject* object) {
       self->vertex_buffer = 0;
     }
   }
-  g_clear_pointer(&self->retired, g_list_free);
 
   if (self->pending_info) {
     wp_image_description_info_v1_destroy(self->pending_info);
