@@ -13,7 +13,8 @@ RenderTargetCache::RenderTargetCache(std::shared_ptr<Allocator> allocator,
     : RenderTargetAllocator(std::move(allocator)),
       keep_alive_frame_count_(keep_alive_frame_count) {}
 
-void RenderTargetCache::Start() {
+void RenderTargetCache::Start(PixelFormat root_format) {
+  RenderTargetAllocator::Start(root_format);
   cache_disabled_count_ = 0;
   for (auto& td : render_target_data_) {
     td.used_this_frame = false;
@@ -21,6 +22,7 @@ void RenderTargetCache::Start() {
 }
 
 void RenderTargetCache::End() {
+  RenderTargetAllocator::End();
   cache_disabled_count_ = 0;
   std::vector<RenderTargetData> retain;
 
@@ -74,6 +76,7 @@ RenderTarget RenderTargetCache::CreateOffscreen(
   auto config = RenderTargetConfig{
       .size = size,
       .mip_count = static_cast<size_t>(mip_count),
+      .color_format = ResolveColorFormat(context, target_pixel_format),
       .has_msaa = false,
       .has_depth_stencil = stencil_attachment_config.has_value(),
   };
@@ -92,13 +95,13 @@ RenderTarget RenderTargetCache::CreateOffscreen(
         return RenderTargetAllocator::CreateOffscreen(
             context, size, mip_count, label, color_attachment_config,
             stencil_attachment_config, color0.texture, depth_tex,
-            target_pixel_format);
+            config.color_format);
       }
     }
   }
   RenderTarget created_target = RenderTargetAllocator::CreateOffscreen(
       context, size, mip_count, label, color_attachment_config,
-      stencil_attachment_config, nullptr, nullptr, target_pixel_format);
+      stencil_attachment_config, nullptr, nullptr, config.color_format);
   if (!created_target.IsValid()) {
     return created_target;
   }
@@ -134,6 +137,7 @@ RenderTarget RenderTargetCache::CreateOffscreenMSAA(
   auto config = RenderTargetConfig{
       .size = size,
       .mip_count = static_cast<size_t>(mip_count),
+      .color_format = ResolveColorFormat(context, target_pixel_format),
       .has_msaa = true,
       .has_depth_stencil = stencil_attachment_config.has_value(),
   };
@@ -151,14 +155,14 @@ RenderTarget RenderTargetCache::CreateOffscreenMSAA(
         return RenderTargetAllocator::CreateOffscreenMSAA(
             context, size, mip_count, label, color_attachment_config,
             stencil_attachment_config, color0.texture, color0.resolve_texture,
-            depth_tex, target_pixel_format);
+            depth_tex, config.color_format);
       }
     }
   }
   RenderTarget created_target = RenderTargetAllocator::CreateOffscreenMSAA(
       context, size, mip_count, label, color_attachment_config,
       stencil_attachment_config, nullptr, nullptr, nullptr,
-      target_pixel_format);
+      config.color_format);
   if (!created_target.IsValid()) {
     return created_target;
   }

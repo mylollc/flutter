@@ -192,8 +192,8 @@ TextureDescriptor ToTextureDescriptor(const AHardwareBuffer_Desc& ahb_desc,
   // HardwareBufferHandle. `color_space` is a ColorSpace enum value, or < 0
   // ("unspecified") to infer from the pixel format. The composite step
   // (TextureContents) reads color_space when a texture is sampled as a source
-  // to apply the gamut matrix + transfer; render-target attachments (e.g. the
-  // onscreen swapchain image) never consult it.
+  // to apply the gamut matrix + transfer. Our composited swapchain buffers are
+  // already encoded in extended sRGB, even when stored in F16.
   //
   // Inference fallback: an F16 external texture with no declared color space is
   // treated as linear Display P3 (the wide-gamut/HDR convention, mirroring
@@ -305,7 +305,9 @@ AHBTextureSourceVK::AHBTextureSourceVK(
     bool is_swapchain_image)
     : AHBTextureSourceVK(context,
                          backing_store->GetHandle(),
-                         backing_store->GetAndroidDescriptor()) {
+                         backing_store->GetAndroidDescriptor(),
+                         is_swapchain_image ? static_cast<int>(ColorSpace::kSRGB)
+                                            : -1) {
   backing_store_ = std::move(backing_store);
   is_swapchain_image_ = is_swapchain_image;
 }

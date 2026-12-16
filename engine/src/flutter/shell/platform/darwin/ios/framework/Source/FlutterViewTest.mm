@@ -16,6 +16,7 @@ FLUTTER_ASSERT_ARC
 
 @interface FlutterView (Testing)
 - (BOOL)isWideGamutSupported;
+- (void)configureMetalLayer:(CAMetalLayer*)layer forWideGamut:(BOOL)wideGamut;
 @end
 
 @interface FakeDelegate : NSObject <FlutterViewEngineDelegate>
@@ -43,6 +44,7 @@ FLUTTER_ASSERT_ARC
 @end
 
 @interface FlutterViewTest : XCTestCase
+@property(nonatomic, strong) UIWindow* testWindow;
 @end
 
 @implementation FlutterViewTest
@@ -231,11 +233,31 @@ FLUTTER_ASSERT_ARC
       (UIWindowScene*)UIApplication.sharedApplication.connectedScenes.anyObject;
   XCTAssertNotNil(windowScene, @"The host app must have a connected scene for test");
   UIWindow* window = [[UIWindow alloc] initWithWindowScene:windowScene];
+  self.testWindow = window;
   window.frame = CGRectMake(0, 0, 100, 100);
   [window addSubview:view];
   view.frame = window.bounds;
   [view layoutSubviews];
   return view;
+}
+
+- (void)testWideGamutViewSwitchesBackToStandardAtSameSize {
+  FlutterView* view = [self createViewInWindowWithWideGamut:YES];
+  CAMetalLayer* layer = (CAMetalLayer*)view.layer;
+  [view configureMetalLayer:layer forWideGamut:YES];
+  XCTAssertEqual(view.pixelFormat, MTLPixelFormatRGBA16Float);
+  XCTAssertNotNil((__bridge id)layer.colorspace);
+  if (layer.colorspace) {
+    XCTAssertEqualObjects((__bridge id)CGColorSpaceGetName(layer.colorspace),
+                          (__bridge id)kCGColorSpaceExtendedSRGB);
+  }
+  [view configureMetalLayer:layer forWideGamut:NO];
+  XCTAssertEqual(view.pixelFormat, MTLPixelFormatBGRA8Unorm);
+  XCTAssertEqualObjects(layer.contentsFormat, kCAContentsFormatRGBA8Uint);
+  XCTAssertNil((__bridge id)layer.colorspace);
+  if (@available(iOS 17.0, *)) {
+    XCTAssertFalse(layer.wantsExtendedDynamicRangeContent);
+  }
 }
 
 - (void)testWideGamutViewSetsRGBA16FloatPixelFormat {

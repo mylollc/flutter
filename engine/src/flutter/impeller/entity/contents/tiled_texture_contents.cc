@@ -140,8 +140,9 @@ bool TiledTextureContents::Render(const ContentContext& renderer,
 
 #if defined(IMPELLER_ENABLE_OPENGLES) && !defined(FML_OS_EMSCRIPTEN)
   using FSExternal = TiledTextureFillExternalFragmentShader;
-  if (texture_->GetTextureDescriptor().type ==
-      TextureType::kTextureExternalOES) {
+  // Filtered OES inputs become ordinary 2D textures in CreateFilterTexture.
+  if (!color_filter_ &&
+      texture_->GetTextureDescriptor().type == TextureType::kTextureExternalOES) {
     return ColorSourceContents::DrawGeometry<VS>(
         renderer, entity, pass,
         [&renderer](ContentContextOptions options) {
@@ -154,7 +155,6 @@ bool TiledTextureContents::Render(const ContentContext& renderer,
           pass.SetCommandLabel("TextureFill External");
 #endif  // IMPELLER_DEBUG
 
-          FML_DCHECK(!color_filter_);
           FSExternal::FragInfo frag_info;
           frag_info.x_tile_mode =
               static_cast<Scalar>(sampler_descriptor_.width_address_mode);
@@ -238,7 +238,7 @@ std::optional<Snapshot> TiledTextureContents::RenderToSnapshot(
   std::optional<Rect> geometry_coverage = GetGeometry()->GetCoverage({});
   // A direct snapshot must already contain the colors a draw would emit.
   if (!color_filter_ &&
-      texture_->GetTextureDescriptor().color_space == ColorSpace::kSRGB &&
+      texture_->GetTextureDescriptor().CanSampleDirectlyForFilter() &&
       GetInverseEffectTransform().IsIdentity() &&
       GetGeometry()->IsAxisAlignedRect() &&
       (!geometry_coverage.has_value() ||

@@ -620,10 +620,10 @@ bool Canvas::AttemptColorFilterOptimization(
     const Paint& paint,
     const SamplerDescriptor& sampler,
     SourceRectConstraint src_rect_constraint) {
-  if (!paint.color_filter ||                     //
-      paint.image_filter != nullptr ||           //
-      paint.invert_colors ||                     //
-      paint.mask_blur_descriptor.has_value() ||  //
+  if (!paint.color_filter ||
+      !image->GetTextureDescriptor().CanSampleDirectlyForFilter() ||
+      paint.image_filter != nullptr || paint.invert_colors ||
+      paint.mask_blur_descriptor.has_value() ||
       !IsPipelineBlendOrMatrixFilter(paint.color_filter)) {
     return false;
   }
@@ -1721,8 +1721,9 @@ void Canvas::DrawAtlas(const std::shared_ptr<AtlasContents>& atlas_contents,
 /////////////////////////////////////////
 
 void Canvas::SetupRenderPass() {
-  renderer_.GetRenderTargetCache()->Start();
   ColorAttachment color0 = render_target_.GetColorAttachment(0);
+  renderer_.GetRenderTargetCache()->Start(
+      color0.texture->GetTextureDescriptor().format);
 
   auto& stencil_attachment = render_target_.GetStencilAttachment();
   auto& depth_attachment = render_target_.GetDepthAttachment();

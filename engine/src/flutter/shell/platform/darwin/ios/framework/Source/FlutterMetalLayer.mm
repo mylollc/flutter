@@ -9,6 +9,7 @@
 #include <Metal/Metal.h>
 #include <UIKit/UIKit.h>
 
+#include "flutter/fml/platform/darwin/cf_utils.h"
 #import "flutter/shell/platform/darwin/common/InternalFlutterSwiftCommon/InternalFlutterSwiftCommon.h"
 #import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
 #import "flutter/shell/platform/darwin/ios/InternalFlutterSwift/InternalFlutterSwift.h"
@@ -21,10 +22,13 @@ FLUTTER_ASSERT_ARC
 @interface FlutterMetalLayer () {
   id<MTLDevice> _preferredDevice;
   CGSize _drawableSize;
+  MTLPixelFormat _pixelFormat;
+  fml::CFRef<CGColorSpaceRef> _colorSpace;
 
   NSUInteger _nextDrawableId;
 
   // Access to these variables must be synchronized.
+  NSUInteger _drawableGeneration;
   NSMutableSet<FlutterTexture*>* _availableTextures;
   NSUInteger _totalTextures;
   FlutterTexture* _front;
@@ -39,6 +43,7 @@ FLUTTER_ASSERT_ARC
 
 @property(readonly, nonatomic) id<MTLTexture> texture;
 @property(readonly, nonatomic) IOSurface* surface;
+@property(nonatomic) NSUInteger drawableGeneration;
 @property(readwrite, nonatomic) CFTimeInterval presentedTime;
 @property(readwrite, atomic) BOOL waitingForCompletion;
 
@@ -167,11 +172,45 @@ FLUTTER_ASSERT_ARC
   return [super isKindOfClass:aClass];
 }
 
+// Called with the layer locked. Drawables still held by the raster thread
+// must not re-enter the pool, even after a quick SDR -> HDR -> SDR switch.
+- (void)resetDrawablePool {
+  _drawableGeneration++;
+  [_availableTextures removeAllObjects];
+  _front = nil;
+  _totalTextures = 0;
+}
+
+- (void)setPixelFormat:(MTLPixelFormat)pixelFormat {
+  @synchronized(self) {
+    if (_pixelFormat != pixelFormat) {
+      [self resetDrawablePool];
+      _pixelFormat = pixelFormat;
+    }
+  }
+}
+
+- (MTLPixelFormat)pixelFormat {
+  @synchronized(self) {
+    return _pixelFormat;
+  }
+}
+
+- (void)setColorspace:(CGColorSpaceRef)colorspace {
+  @synchronized(self) {
+    _colorSpace.Retain(colorspace);
+  }
+}
+
+- (CGColorSpaceRef)colorspace {
+  @synchronized(self) {
+    return _colorSpace.Get();
+  }
+}
+
 - (void)setDrawableSize:(CGSize)drawableSize {
   @synchronized(self) {
-    [_availableTextures removeAllObjects];
-    _front = nil;
-    _totalTextures = 0;
+    [self resetDrawablePool];
     _drawableSize = drawableSize;
   }
 }
@@ -192,18 +231,18 @@ FLUTTER_ASSERT_ARC
 - (IOSurface*)createIOSurface {
   unsigned pixelFormat;
   unsigned bytesPerElement;
-  if (self.pixelFormat == MTLPixelFormatRGBA16Float) {
+  if (_pixelFormat == MTLPixelFormatRGBA16Float) {
     pixelFormat = kCVPixelFormatType_64RGBAHalf;
     bytesPerElement = 8;
-  } else if (self.pixelFormat == MTLPixelFormatBGRA8Unorm) {
+  } else if (_pixelFormat == MTLPixelFormatBGRA8Unorm) {
     pixelFormat = kCVPixelFormatType_32BGRA;
     bytesPerElement = 4;
-  } else if (self.pixelFormat == MTLPixelFormatBGRA10_XR) {
+  } else if (_pixelFormat == MTLPixelFormatBGRA10_XR) {
     pixelFormat = kCVPixelFormatType_40ARGBLEWideGamut;
     bytesPerElement = 8;
   } else {
     NSString* errorMessage =
-        [NSString stringWithFormat:@"Unsupported pixel format: %lu", self.pixelFormat];
+        [NSString stringWithFormat:@"Unsupported pixel format: %lu", _pixelFormat];
     [FlutterLogger logError:errorMessage];
     return nil;
   }
@@ -228,12 +267,8 @@ FLUTTER_ASSERT_ARC
     return nil;
   }
 
-  if (self.colorspace != nil) {
-    CFStringRef name = CGColorSpaceGetName(self.colorspace);
-    IOSurfaceSetValue(res, kIOSurfaceColorSpace, name);
-  } else {
-    IOSurfaceSetValue(res, kIOSurfaceColorSpace, kCGColorSpaceSRGB);
-  }
+  CFStringRef name = _colorSpace ? CGColorSpaceGetName(_colorSpace.Get()) : nullptr;
+  IOSurfaceSetValue(res, kIOSurfaceColorSpace, name ?: kCGColorSpaceSRGB);
   return (__bridge_transfer IOSurface*)res;
 }
 
@@ -280,6 +315,7 @@ FLUTTER_ASSERT_ARC
                                                                plane:0];
       FlutterTexture* flutterTexture = [[FlutterTexture alloc] initWithTexture:texture
                                                                        surface:surface];
+      flutterTexture.drawableGeneration = _drawableGeneration;
       return flutterTexture;
     } else {
       // Prefer surface that is not in use and has been presented the longest
@@ -323,12 +359,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)presentOnMainThread:(FlutterTexture*)texture {
-  if (texture.texture.width != _drawableSize.width ||
-      texture.texture.height != _drawableSize.height) {
-    // This texture was created with an old size, but the view has since been
-    // resized. Do not present this stale frame to avoid distortion. The texture
-    // will be correctly recycled on the next frame.
-    return;
+  @synchronized(self) {
+    if (texture.drawableGeneration != _drawableGeneration) {
+      return;
+    }
   }
 
   // This is needed otherwise frame gets skipped on touch begin / end. Go figure.
@@ -343,8 +377,7 @@ FLUTTER_ASSERT_ARC
 
 - (void)presentTexture:(FlutterTexture*)texture {
   @synchronized(self) {
-    if (texture.texture.width != _drawableSize.width ||
-        texture.texture.height != _drawableSize.height) {
+    if (texture.drawableGeneration != _drawableGeneration) {
       return;
     }
     if (_front != nil) {
@@ -368,8 +401,7 @@ FLUTTER_ASSERT_ARC
     return;
   }
   @synchronized(self) {
-    if (texture.texture.width == _drawableSize.width &&
-        texture.texture.height == _drawableSize.height) {
+    if (texture.drawableGeneration == _drawableGeneration) {
       [_availableTextures addObject:texture];
     }
   }

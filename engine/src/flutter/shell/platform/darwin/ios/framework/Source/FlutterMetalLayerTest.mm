@@ -83,6 +83,35 @@
     return;                                                  \
   }
 
+- (void)testRejectsDrawablesFromPreviousFormatAtSameSize {
+  FlutterMetalLayer* layer = [self addMetalLayer];
+  id<CAMetalDrawable> first = [layer nextDrawable];
+  BAIL_IF_NO_DRAWABLE(first);
+  [first present];
+  id<CAMetalDrawable> pending = [layer nextDrawable];
+  BAIL_IF_NO_DRAWABLE(pending);
+  id previousContents = layer.contents;
+
+  layer.pixelFormat = MTLPixelFormatRGBA16Float;
+  id<CAMetalDrawable> wide = [layer nextDrawable];
+  BAIL_IF_NO_DRAWABLE(wide);
+  XCTAssertEqual(wide.texture.pixelFormat, MTLPixelFormatRGBA16Float);
+  [wide present];
+  XCTAssertNotEqual(layer.contents, previousContents);
+  id wideContents = layer.contents;
+
+  // A delayed presentation from the first SDR frame must not overwrite the HDR frame,
+  // even after the layer switches back to SDR.
+  layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+  [pending present];
+  XCTAssertEqual(layer.contents, wideContents);
+  id<CAMetalDrawable> standard = [layer nextDrawable];
+  BAIL_IF_NO_DRAWABLE(standard);
+  XCTAssertEqual(standard.texture.pixelFormat, MTLPixelFormatBGRA8Unorm);
+  [standard present];
+  XCTAssertNotEqual(layer.contents, wideContents);
+}
+
 - (void)testFlip {
   FlutterMetalLayer* layer = [self addMetalLayer];
   TestCompositor* compositor = [[TestCompositor alloc] initWithLayer:layer];

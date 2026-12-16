@@ -27,7 +27,7 @@ std::optional<Snapshot> TextureFilterInput::GetSnapshot(
   // Convert tagged inputs once at native resolution, without changing the
   // tile bounds or baking the caller's transform into the filter input.
   if (!converted_ &&
-      texture_->GetTextureDescriptor().color_space != ColorSpace::kSRGB) {
+      !texture_->GetTextureDescriptor().CanSampleDirectlyForFilter()) {
     auto rect = Rect::MakeSize(texture_->GetSize());
     auto contents = TextureContents::MakeRect(rect);
     contents->SetSourceRect(rect);

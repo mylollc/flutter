@@ -69,6 +69,51 @@ std::unique_ptr<Canvas> CreateTestCanvas(
                                   /*requires_readback=*/requires_readback);
 }
 
+TEST_P(AiksTest, CachedIntermediatesFollowDrawableFormatAcrossFrames) {
+  const auto context = GetContext();
+  if (context->GetBackendType() == Context::BackendType::kOpenGLES) {
+    GTEST_SKIP() << "F16 swapchains require Metal or Vulkan.";
+  }
+  auto& renderer = GetContentContext();
+  const auto& cache = renderer.GetRenderTargetCache();
+  RenderTargetAllocator allocator(context->GetResourceAllocator());
+  constexpr auto sdr = PixelFormat::kR8G8B8A8UNormInt;
+  constexpr auto hdr = PixelFormat::kR16G16B16A16Float;
+  const auto device_format = context->GetCapabilities()->GetDefaultColorFormat();
+  std::shared_ptr<Texture> first_sdr;
+  for (auto format : {sdr, hdr, sdr}) {
+    auto target = allocator.CreateOffscreen(
+        *context, {32, 32}, 1, "Drawable",
+        RenderTarget::kDefaultColorAttachmentConfig,
+        RenderTarget::kDefaultStencilAttachmentConfig, nullptr, nullptr,
+        format);
+    ASSERT_TRUE(target.IsValid());
+    Canvas canvas(renderer, target, /*is_onscreen=*/false,
+                  /*requires_readback=*/false);
+    auto layer = cache->CreateOffscreen(*context, {16, 16}, 1);
+    auto msaa = cache->CreateOffscreenMSAA(*context, {16, 16}, 1);
+    ASSERT_TRUE(layer.IsValid());
+    ASSERT_TRUE(msaa.IsValid());
+    EXPECT_EQ(layer.GetRenderTargetPixelFormat(), format);
+    EXPECT_EQ(msaa.GetRenderTargetPixelFormat(), format);
+    EXPECT_EQ(msaa.GetColorAttachment(0).texture->GetTextureDescriptor().format,
+              format);
+    if (format == sdr) {
+      if (first_sdr) {
+        EXPECT_EQ(layer.GetRenderTargetTexture(), first_sdr);
+      } else {
+        first_sdr = layer.GetRenderTargetTexture();
+      }
+    }
+    canvas.EndReplay();
+    EXPECT_EQ(context->GetCapabilities()->GetDefaultColorFormat(),
+              device_format);
+  }
+  EXPECT_EQ(cache->CreateOffscreen(*context, {16, 16}, 1)
+                .GetRenderTargetPixelFormat(),
+            device_format);
+}
+
 TEST_P(AiksTest, TransformMultipliesCorrectly) {
   ContentContext& context = GetContentContext();
   auto canvas = CreateTestCanvas(context);

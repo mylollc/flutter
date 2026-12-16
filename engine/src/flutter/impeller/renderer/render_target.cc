@@ -322,6 +322,7 @@ RenderTargetConfig RenderTarget::ToConfig() const {
   return RenderTargetConfig{
       .size = color_attachment.texture->GetSize(),
       .mip_count = color_attachment.texture->GetMipCount(),
+      .color_format = color_attachment.texture->GetTextureDescriptor().format,
       .has_msaa = color_attachment.resolve_texture != nullptr,
       .has_depth_stencil = depth_.has_value() && stencil_.has_value()};
 }
@@ -330,9 +331,34 @@ RenderTargetAllocator::RenderTargetAllocator(
     std::shared_ptr<Allocator> allocator)
     : allocator_(std::move(allocator)) {}
 
-void RenderTargetAllocator::Start() {}
+void RenderTargetAllocator::Start(PixelFormat root_format) {
+  // Inherit the compositing format from this drawable, without changing the
+  // device defaults shared by other views. Specialized targets (e.g. masks)
+  // still need ordinary full-color intermediates.
+  switch (root_format) {
+    case PixelFormat::kR8G8B8A8UNormInt:
+    case PixelFormat::kB8G8R8A8UNormInt:
+    case PixelFormat::kR16G16B16A16Float:
+      frame_format_ = root_format;
+      break;
+    default:
+      frame_format_ = PixelFormat::kUnknown;
+      break;
+  }
+}
 
-void RenderTargetAllocator::End() {}
+void RenderTargetAllocator::End() {
+  frame_format_ = PixelFormat::kUnknown;
+}
+
+PixelFormat RenderTargetAllocator::ResolveColorFormat(
+    const Context& context,
+    std::optional<PixelFormat> requested) const {
+  const PixelFormat format = requested.value_or(frame_format_);
+  return format != PixelFormat::kUnknown
+             ? format
+             : context.GetCapabilities()->GetDefaultColorFormat();
+}
 
 RenderTarget RenderTargetAllocator::CreateOffscreen(
     const Context& context,
@@ -356,10 +382,7 @@ RenderTarget RenderTargetAllocator::CreateOffscreen(
   } else {
     TextureDescriptor color0_tex_desc;
     color0_tex_desc.storage_mode = color_attachment_config.storage_mode;
-    color0_tex_desc.format =
-        target_pixel_format.has_value()
-            ? target_pixel_format.value()
-            : context.GetCapabilities()->GetDefaultColorFormat();
+    color0_tex_desc.format = ResolveColorFormat(context, target_pixel_format);
     color0_tex_desc.size = size;
     color0_tex_desc.mip_count = mip_count;
     color0_tex_desc.usage =
@@ -406,10 +429,7 @@ RenderTarget RenderTargetAllocator::CreateOffscreenMSAA(
   }
 
   RenderTarget target;
-  PixelFormat pixel_format =
-      target_pixel_format.has_value()
-          ? target_pixel_format.value()
-          : context.GetCapabilities()->GetDefaultColorFormat();
+  PixelFormat pixel_format = ResolveColorFormat(context, target_pixel_format);
 
   // Create MSAA color texture.
   std::shared_ptr<Texture> color0_msaa_tex;

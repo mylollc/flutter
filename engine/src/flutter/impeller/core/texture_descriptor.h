@@ -62,6 +62,13 @@ struct TextureDescriptor {
   uint16_t array_layer_count = 1u;
   ColorSpace color_space = ColorSpace::kSRGB;
 
+  /// Filters use ordinary 2D samplers and expect the renderer's working color
+  /// space. Tagged and external images must go through a texture fill first.
+  constexpr bool CanSampleDirectlyForFilter() const {
+    return color_space == ColorSpace::kSRGB &&
+           type != TextureType::kTextureExternalOES;
+  }
+
   /// @brief The number of bytes required to store an image of the given texel
   ///        dimensions in this format. Block-compressed formats round the
   ///        dimensions up to whole blocks.

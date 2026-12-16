@@ -24,7 +24,7 @@ class RenderTargetCache : public RenderTargetAllocator {
   ~RenderTargetCache() = default;
 
   // |RenderTargetAllocator|
-  void Start() override;
+  void Start(PixelFormat root_format = PixelFormat::kUnknown) override;
 
   // |RenderTargetAllocator|
   void End() override;

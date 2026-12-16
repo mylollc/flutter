@@ -82,7 +82,7 @@ std::optional<Snapshot> TextureContents::RenderToSnapshot(
   auto opacity = GetOpacity();
   // A filter reads snapshots in the renderer's working space. Returning
   // a tagged source directly would skip the transfer and gamut transform.
-  if (texture_->GetTextureDescriptor().color_space == ColorSpace::kSRGB &&
+  if (texture_->GetTextureDescriptor().CanSampleDirectlyForFilter() &&
       source_rect_ == Rect::MakeSize(texture_->GetSize()) &&
       (opacity >= 1 - kEhCloseEnough || defer_applying_opacity_)) {
     auto scale = Vector2(bounds.GetSize() / Size(texture_->GetSize()));

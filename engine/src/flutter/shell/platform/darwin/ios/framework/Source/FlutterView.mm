@@ -121,7 +121,10 @@ FLUTTER_ASSERT_ARC
   return MTLPixelFormatBGRA8Unorm;
 }
 - (BOOL)isWideGamutSupported {
-  FML_DCHECK(self.screen);
+  UIScreen* screen = self.screen;
+  if (!screen) {
+    return NO;
+  }
 
   // Wide Gamut is not supported for iOS Extensions due to memory limitations
   // (see https://github.com/flutter/flutter/issues/165086).
@@ -129,10 +132,13 @@ FLUTTER_ASSERT_ARC
     return NO;
   }
 
-  // This predicates the decision on the capabilities of the iOS device's
-  // display.  This means external displays will not support wide gamut if the
-  // device's display doesn't support it.  It practice that should be never.
-  return self.screen.traitCollection.displayGamut != UIDisplayGamutSRGB;
+  // Use the scene's current screen, including an external display.
+  if (@available(iOS 16.0, *)) {
+    if (screen.potentialEDRHeadroom > 1.0) {
+      return YES;
+    }
+  }
+  return screen.traitCollection.displayGamut == UIDisplayGamutP3;
 }
 
 - (instancetype)initWithDelegate:(id<FlutterViewEngineDelegate>)delegate
@@ -166,6 +172,27 @@ static void PrintWideGamutWarningOnce() {
   did_print = YES;
 }
 
+- (void)configureMetalLayer:(CAMetalLayer*)layer forWideGamut:(BOOL)wideGamut {
+  MTLPixelFormat format = wideGamut ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+  if (layer.pixelFormat == format) {
+    return;
+  }
+  // FlutterMetalLayer locks the same object while allocating a drawable. Publish the color
+  // space and pixel format together so a racing frame cannot mix the two configurations.
+  @synchronized(layer) {
+    fml::CFRef<CGColorSpaceRef> colorSpace;
+    if (wideGamut) {
+      colorSpace.Reset(CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB));
+    }
+    layer.colorspace = colorSpace.Get();
+    layer.pixelFormat = format;
+    layer.contentsFormat = wideGamut ? kCAContentsFormatRGBA16Float : kCAContentsFormatRGBA8Uint;
+    if (@available(iOS 17.0, *)) {
+      layer.wantsExtendedDynamicRangeContent = wideGamut;
+    }
+  }
+}
+
 - (void)layoutSubviews {
   if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
 // It is a known Apple bug that CAMetalLayer incorrectly reports its supported
@@ -174,21 +201,18 @@ static void PrintWideGamutWarningOnce() {
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
     CAMetalLayer* layer = (CAMetalLayer*)self.layer;
 #pragma clang diagnostic pop
-    CGFloat screenScale = self.screen.scale;
+    UIScreen* screen = self.screen;
+    CGFloat screenScale = screen.scale;
     layer.allowsGroupOpacity = YES;
     layer.contentsScale = screenScale;
     layer.rasterizationScale = screenScale;
     layer.framebufferOnly = flutter::Settings::kSurfaceDataAccessible ? NO : YES;
-    if (_isWideGamutEnabled && self.isWideGamutSupported) {
-      fml::CFRef<CGColorSpaceRef> srgb(CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB));
-      layer.colorspace = srgb;
-      layer.pixelFormat = MTLPixelFormatRGBA16Float;
-      layer.contentsFormat = kCAContentsFormatRGBA16Float;
-      if (@available(iOS 17.0, *)) {
-        layer.wantsExtendedDynamicRangeContent = YES;
+    if (_isWideGamutEnabled && screen) {
+      BOOL wideGamut = self.isWideGamutSupported;
+      if (!wideGamut) {
+        PrintWideGamutWarningOnce();
       }
-    } else if (_isWideGamutEnabled && !self.isWideGamutSupported) {
-      PrintWideGamutWarningOnce();
+      [self configureMetalLayer:layer forWideGamut:wideGamut];
     }
   }
 

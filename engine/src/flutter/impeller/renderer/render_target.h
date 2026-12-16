@@ -21,17 +21,19 @@ class Context;
 struct RenderTargetConfig {
   ISize size = ISize{0, 0};
   size_t mip_count = 0;
+  PixelFormat color_format = PixelFormat::kUnknown;
   bool has_msaa = false;
   bool has_depth_stencil = false;
 
   constexpr bool operator==(const RenderTargetConfig& o) const {
     return size == o.size && mip_count == o.mip_count &&
-           has_msaa == o.has_msaa && has_depth_stencil == o.has_depth_stencil;
+           color_format == o.color_format && has_msaa == o.has_msaa &&
+           has_depth_stencil == o.has_depth_stencil;
   }
 
   constexpr size_t Hash() const {
-    return fml::HashCombine(size.width, size.height, mip_count, has_msaa,
-                            has_depth_stencil);
+    return fml::HashCombine(size.width, size.height, mip_count, color_format,
+                            has_msaa, has_depth_stencil);
   }
 };
 
@@ -185,11 +187,12 @@ class RenderTargetAllocator {
   /// @brief Re-enable any caching if disabled.
   virtual void EnableCache() {}
 
-  /// @brief Mark the beginning of a frame workload.
+  /// @brief Mark the beginning of a frame workload. Offscreen passes inherit
+  ///        the root color format unless they request a specific format.
   ///
   ///       This may be used to reset any tracking state on whether or not a
   ///       particular texture instance is still in use.
-  virtual void Start();
+  virtual void Start(PixelFormat root_format = PixelFormat::kUnknown);
 
   /// @brief Mark the end of a frame workload.
   ///
@@ -199,7 +202,12 @@ class RenderTargetAllocator {
   /// @brief Drop all cached render target textures immediately.
   virtual void Clear() {}
 
+ protected:
+  PixelFormat ResolveColorFormat(const Context& context,
+                                 std::optional<PixelFormat> requested) const;
+
  private:
+  PixelFormat frame_format_ = PixelFormat::kUnknown;
   std::shared_ptr<Allocator> allocator_;
 };
 
