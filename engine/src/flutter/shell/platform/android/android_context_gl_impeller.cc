@@ -9,6 +9,7 @@
 #include "flutter/impeller/renderer/backend/gles/reactor_gles.h"
 #include "flutter/impeller/toolkit/egl/context.h"
 #include "flutter/impeller/toolkit/egl/surface.h"
+#include "flutter/shell/platform/android/image_external_texture_gl.h"
 #include "impeller/entity/gles/entity_shaders_gles.h"
 #include "impeller/entity/gles/framebuffer_blend_shaders_gles.h"
 #if !SLIMPELLER
@@ -197,6 +198,7 @@ AndroidContextGLImpeller::AndroidContextGLImpeller(
             worker->SetReactionsAllowedOnCurrentThread(true);
             break;
           case impeller::egl::Context::LifecycleEvent::kWillClearCurrent:
+            ImageExternalTextureGL::BeforeContextClear();
             worker->SetReactionsAllowedOnCurrentThread(false);
             break;
         }

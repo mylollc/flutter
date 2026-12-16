@@ -28,6 +28,10 @@ class ImageExternalTextureGL : public ImageExternalTexture {
 
   ~ImageExternalTextureGL() override;
 
+  // Called on the raster thread immediately before unbinding the context.
+  // A pending release task will run later, when there may be no current GL.
+  static void BeforeContextClear();
+
  protected:
   /// What the direct-AHB intake knows about a buffer besides its EGLImage.
   /// The `Image` intake passes a default-constructed one, which keeps that

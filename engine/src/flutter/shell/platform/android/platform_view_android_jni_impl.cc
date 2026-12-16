@@ -1895,6 +1895,9 @@ AcquiredHardwareBuffer PlatformViewAndroidJNIImpl::
   // non-null (IllegalArgumentException otherwise), so any zero seen here is a
   // contract break — treat as no-op rather than crashing.
   if (ahb_as_long == 0) {
+    if (out.acquire_fence_fd >= 0) {
+      ::close(out.acquire_fence_fd);
+    }
     FML_LOG(WARNING)
         << "HardwareBufferHandle returned with ahbPtr==0; treating as empty";
     return AcquiredHardwareBuffer{};

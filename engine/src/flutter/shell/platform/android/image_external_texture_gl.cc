@@ -61,53 +61,105 @@ bool SupportsNativeFenceSync(EGLDisplay display) {
   return supported;
 }
 
-// Makes release fences on the raster thread's current (onscreen) context,
-// on which every frame's draws are issued.
+// All direct buffers sampled while this raster context is current can share
+// one fence. Some drivers require clearing the context after every frame.
+// Capture before that happens, or on the first release if it stays current.
+// The thread only holds a weak reference. Textures and pending release tasks
+// retain the fence until their last use.
+class GLFrameFence {
+ public:
+  const EGLContext context = eglGetCurrentContext();
+  const EGLDisplay display = eglGetCurrentDisplay();
+
+  bool Capture() {
+    if (captured_) {
+      return true;
+    }
+    if (context == EGL_NO_CONTEXT || display == EGL_NO_DISPLAY ||
+        context != eglGetCurrentContext() ||
+        display != eglGetCurrentDisplay()) {
+      return false;
+    }
+    captured_ = true;
+    if (SupportsNativeFenceSync(display)) {
+      sync_ = eglCreateSyncKHR(display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+      native_ = sync_ != EGL_NO_SYNC_KHR;
+    }
+    if (!native_) {
+      sync_ = eglCreateSyncKHR(display, EGL_SYNC_FENCE_KHR, nullptr);
+    }
+    if (sync_ != EGL_NO_SYNC_KHR) {
+      glFlush();
+    } else {
+      // No fences at all. Only this last resort stalls the raster thread.
+      glFinish();
+    }
+    return true;
+  }
+
+  ~GLFrameFence() {
+    if (sync_ != EGL_NO_SYNC_KHR) {
+      eglDestroySyncKHR(display, sync_);
+    }
+  }
+
+  int Export() const {
+    return native_ ? GetDupNativeFenceFDProc()(display, sync_) : -1;
+  }
+
+  ReleaseFence::Status Poll() const {
+    if (sync_ == EGL_NO_SYNC_KHR) {
+      return ReleaseFence::Status::kSignaled;  // glFinish above.
+    }
+    switch (eglClientWaitSyncKHR(display, sync_, 0, 0)) {
+      case EGL_CONDITION_SATISFIED_KHR:
+        return ReleaseFence::Status::kSignaled;
+      case EGL_TIMEOUT_EXPIRED_KHR:
+        return ReleaseFence::Status::kPending;
+      default:
+        return ReleaseFence::Status::kFailed;
+    }
+  }
+
+ private:
+  bool captured_ = false;
+  bool native_ = false;
+  EGLSyncKHR sync_ = EGL_NO_SYNC_KHR;
+};
+
+thread_local std::weak_ptr<GLFrameFence> pending_gl_fence;
+
 class GLReleaseFenceMaker final : public ReleaseFenceMaker {
  public:
+  void WillSample() override {
+    frame_ = pending_gl_fence.lock();
+    if (!frame_ || frame_->context != eglGetCurrentContext()) {
+      frame_ = std::make_shared<GLFrameFence>();
+      pending_gl_fence = frame_;
+    }
+  }
+
   ReleaseFence Create(const std::vector<std::shared_ptr<void>>& images,
                       bool want_fence) override {
     if (!want_fence) {
       return {};
     }
-    EGLDisplay display = eglGetCurrentDisplay();
-    if (display == EGL_NO_DISPLAY || eglGetCurrentContext() == EGL_NO_CONTEXT) {
-      // Only during teardown: the frames that drew the buffers were issued
-      // on a context that is gone, so their work is complete.
-      return {};
+    if (!frame_ || !frame_->Capture()) {
+      FML_LOG(ERROR) << "Lost GL context before creating a release fence.";
+      return ReleaseFence::Failed();
     }
-
-    if (SupportsNativeFenceSync(display)) {
-      const EGLint attributes[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
-                                   EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NONE};
-      EGLSyncKHR sync =
-          eglCreateSyncKHR(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attributes);
-      if (sync != EGL_NO_SYNC_KHR) {
-        // The fence's fd only exists once the fence command is flushed.
-        glFlush();
-        const EGLint fd = GetDupNativeFenceFDProc()(display, sync);
-        eglDestroySyncKHR(display, sync);
-        if (fd != EGL_NO_NATIVE_FENCE_FD_ANDROID) {
-          return {.fd = fd};
-        }
-      }
+    if (pending_gl_fence.lock() == frame_) {
+      pending_gl_fence.reset();
     }
-
-    // No fence to hand over: check an EGL fence until it signals.
-    EGLSyncKHR sync = eglCreateSyncKHR(display, EGL_SYNC_FENCE_KHR, nullptr);
-    if (sync == EGL_NO_SYNC_KHR) {
-      // No fences at all (EGL_KHR_fence_sync is near universal).
-      glFinish();
-      return {};
+    int fd = frame_->Export();
+    if (fd >= 0) {
+      return {.fd = fd};
     }
-    glFlush();
-    std::shared_ptr<void> fence(
-        sync, [display](void* sync) { eglDestroySyncKHR(display, sync); });
-    return {.is_done = [display, fence]() {
-      return eglClientWaitSyncKHR(display, fence.get(), 0, 0) !=
-             EGL_TIMEOUT_EXPIRED_KHR;
-    }};
+    return {.poll = [frame = frame_]() { return frame->Poll(); }};
   }
+
+ private:
+  std::shared_ptr<GLFrameFence> frame_;
 };
 
 // Make this context's later commands wait, on the GPU, for a producer's
@@ -139,6 +191,14 @@ bool WaitForAcquireFence(int fd) {
 }
 
 }  // namespace
+
+void ImageExternalTextureGL::BeforeContextClear() {
+  if (auto frame = pending_gl_fence.lock()) {
+    if (frame->Capture()) {
+      pending_gl_fence.reset();
+    }
+  }
+}
 
 ImageExternalTextureGL::ImageExternalTextureGL(
     int64_t id,

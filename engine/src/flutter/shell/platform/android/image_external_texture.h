@@ -28,11 +28,17 @@ namespace flutter {
 ///             that reports when that work is done.
 ///
 struct ReleaseFence {
+  enum class Status { kPending, kSignaled, kFailed };
+
   /// A sync fence fd, or -1 when there is none.
   int fd = -1;
-  /// When set (and `fd` is -1), returns true once the work is done. Called
-  /// repeatedly on the raster thread until it does; never blocks.
-  std::function<bool()> is_done;
+  /// Without a sync fd, poll on the raster thread. A failed fence cannot
+  /// authorize reuse. An empty poll means the work has already completed.
+  std::function<Status()> poll;
+
+  static ReleaseFence Failed() {
+    return {.poll = [] { return Status::kFailed; }};
+  }
 };
 
 //------------------------------------------------------------------------------
@@ -43,6 +49,10 @@ struct ReleaseFence {
 class ReleaseFenceMaker {
  public:
   virtual ~ReleaseFenceMaker() = default;
+
+  // Called before sampling a direct buffer with a release listener. GL needs
+  // to remember the current context even when the frame reuses a frozen image.
+  virtual void WillSample() {}
 
   //----------------------------------------------------------------------------
   /// @brief      Called on the raster thread once the frame that last drew the

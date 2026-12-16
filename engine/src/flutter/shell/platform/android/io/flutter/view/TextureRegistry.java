@@ -385,7 +385,9 @@ public interface TextureRegistry {
      * knows when it may overwrite one. Set it before the first push: buffers pushed while no
      * listener is set are not reported, and the engine makes no release fences for them.
      *
-     * <p>The listener is called once for every push, with a release fence the listener owns:
+     * <p>In normal operation the listener is called once for every push, with a release fence the
+     * listener owns. A GPU failure or engine shutdown can prevent delivery. Discard buffers with
+     * outstanding pushes in that case, since the engine cannot establish that reuse is safe.
      *
      * <ul>
      *   <li>A push the engine never drew, because a later push, a {@link #pushImage(Image)} or

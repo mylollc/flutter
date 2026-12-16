@@ -50,12 +50,13 @@ bool Completes(ReleaseFence& fence) {
     ::close(fence.fd);
     return signals;
   }
-  if (!fence.is_done) {
+  if (!fence.poll) {
     return true;
   }
   for (int i = 0; i < kFenceTimeoutMs; i++) {
-    if (fence.is_done()) {
-      return true;
+    const auto status = fence.poll();
+    if (status != ReleaseFence::Status::kPending) {
+      return status == ReleaseFence::Status::kSignaled;
     }
     ::usleep(1000);
   }
@@ -160,18 +161,27 @@ TEST(ImageExternalTextureGLGpuTest, ReleaseFenceSignalsAfterSubmittedWork) {
   auto maker = texture.MakeReleaseFenceMaker();
 
   // Some GPU work for the fence to follow.
+  maker->WillSample();
   glClearColor(1, 0, 0, 1);
   glClear(GL_COLOR_BUFFER_BIT);
   ReleaseFence fence = maker->Create({}, /*want_fence=*/true);
-  EXPECT_TRUE(fence.fd >= 0 || fence.is_done);
+  EXPECT_TRUE(fence.fd >= 0 || fence.poll);
   EXPECT_TRUE(Completes(fence));
 
   // Without a listener nothing is made.
   ReleaseFence none = maker->Create({}, /*want_fence=*/false);
   EXPECT_EQ(none.fd, -1);
-  EXPECT_FALSE(none.is_done);
+  EXPECT_FALSE(none.poll);
 
-  EXPECT_TRUE(context->ClearCurrent());
+  // On devices that unbind EGL between frames, the raster task delivering
+  // the fence runs without a current context.
+  maker->WillSample();
+  glClear(GL_COLOR_BUFFER_BIT);
+  ImageExternalTextureGL::BeforeContextClear();
+  ASSERT_TRUE(context->ClearCurrent());
+  ReleaseFence detached = maker->Create({}, /*want_fence=*/true);
+  EXPECT_TRUE(detached.fd >= 0 || detached.poll);
+  EXPECT_TRUE(Completes(detached));
 }
 
 TEST(ImageExternalTextureVKGpuTest, ReplacedBufferComesBackBehindItsFence) {
@@ -195,6 +205,7 @@ TEST(ImageExternalTextureVKGpuTest, ReplacedBufferComesBackBehindItsFence) {
 
   int release_fence = -2;
   fml::AutoResetWaitableEvent released;
+  fml::AutoResetWaitableEvent final_release;
   EXPECT_CALL(*jni,
               ImageProducerTextureEntryOnHardwareBufferReleased(_, ahb_a, _))
       .WillOnce(Invoke([&](auto, auto, int fence_fd) {
@@ -233,12 +244,15 @@ TEST(ImageExternalTextureVKGpuTest, ReplacedBufferComesBackBehindItsFence) {
   // B is still on screen; it goes back when the texture does.
   EXPECT_CALL(*jni,
               ImageProducerTextureEntryOnHardwareBufferReleased(_, ahb_b, _))
-      .WillOnce(Invoke([](auto, auto, int fence_fd) {
+      .WillOnce(Invoke([&](auto, auto, int fence_fd) {
         if (fence_fd >= 0) {
           ::close(fence_fd);
         }
+        final_release.Signal();
       }));
   RunOn(raster, [&]() { texture.reset(); });
+  ASSERT_FALSE(final_release.WaitWithTimeout(
+      fml::TimeDelta::FromMilliseconds(kFenceTimeoutMs)));
   RunOn(raster, []() {});
   context->Shutdown();
 }

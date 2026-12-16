@@ -90,7 +90,7 @@ class VKReleaseFenceMaker final : public ReleaseFenceMaker {
     if (!buffer) {
       FML_LOG(ERROR)
           << "Could not allocate a buffer for the ownership release.";
-      return WaitForSubmission();
+      return ReleaseFence::Failed();
     }
     auto& command = impeller::CommandBufferVK::Cast(*buffer);
     std::vector<vk::ImageMemoryBarrier> barriers;
@@ -136,7 +136,9 @@ class VKReleaseFenceMaker final : public ReleaseFenceMaker {
     }
     if (!SubmitTransfer(*context_, buffer, nullptr, signal)) {
       FML_LOG(ERROR) << "Could not submit the ownership release.";
-      return WaitForSubmission();
+      // A completed earlier submission cannot stand in for the missing
+      // foreign-queue ownership transfer.
+      return ReleaseFence::Failed();
     }
     if (!want_fence) {
       return {};
@@ -160,8 +162,10 @@ class VKReleaseFenceMaker final : public ReleaseFenceMaker {
   ReleaseFence WaitForSubmission() const {
     const auto tracker = context_->GetSubmissionTracker();
     const uint64_t last = tracker->LatestSubmission();
-    return {.is_done = [tracker, last]() {
-      return tracker->CompletedThrough() >= last;
+    return {.poll = [tracker, last]() {
+      return tracker->CompletedThrough() >= last
+                 ? ReleaseFence::Status::kSignaled
+                 : ReleaseFence::Status::kPending;
     }};
   }
 

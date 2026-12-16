@@ -8,6 +8,7 @@
 
 #include "flutter/fml/trace_event.h"
 #include "flutter/shell/platform/android/android_egl_surface.h"
+#include "flutter/shell/platform/android/image_external_texture_gl.h"
 
 namespace flutter {
 
@@ -188,6 +189,7 @@ bool AndroidContextGLSkia::ClearCurrent() const {
   if (eglGetCurrentContext() != context_) {
     return true;
   }
+  ImageExternalTextureGL::BeforeContextClear();
   if (eglMakeCurrent(environment_->Display(), EGL_NO_SURFACE, EGL_NO_SURFACE,
                      EGL_NO_CONTEXT) != EGL_TRUE) {
     FML_LOG(ERROR) << "Could not clear the current context";

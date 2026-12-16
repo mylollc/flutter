@@ -6,9 +6,7 @@
 
 #include <unistd.h>
 
-#include <chrono>
 #include <memory>
-#include <thread>
 #include <vector>
 
 #include "flutter/fml/synchronization/waitable_event.h"
@@ -36,9 +34,9 @@ AHardwareBuffer* const kBufferC = reinterpret_cast<AHardwareBuffer*>(0x3000);
 struct FenceRequests {
   std::vector<std::vector<std::shared_ptr<void>>> images;
   std::vector<bool> want_fence;
-  // When false, fences can't be exported and releases wait for `done`.
+  // When false, fences can't be exported and releases poll `status`.
   bool exportable = true;
-  bool done = false;
+  ReleaseFence::Status status = ReleaseFence::Status::kPending;
 };
 
 class FakeReleaseFenceMaker final : public ReleaseFenceMaker {
@@ -54,7 +52,7 @@ class FakeReleaseFenceMaker final : public ReleaseFenceMaker {
       return {};
     }
     if (!requests_->exportable) {
-      return {.is_done = [requests = requests_]() { return requests->done; }};
+      return {.poll = [requests = requests_]() { return requests->status; }};
     }
     // A real fd, so that releases can duplicate and close it.
     int fds[2];
@@ -287,12 +285,30 @@ TEST_F(ImageExternalTextureTest, UnexportableFenceReleasesOnceDone) {
   // The work is not done, so A is not released, and nothing blocked.
   ::testing::Mock::VerifyAndClearExpectations(jni_.get());
 
-  EXPECT_CALL(*jni_, ImageProducerTextureEntryOnHardwareBufferReleased(
-                         _, kBufferA, -1));
-  RunFrame([&]() { texture->requests->done = true; });
-  // Let the next check come due.
-  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  auto released = std::make_shared<fml::AutoResetWaitableEvent>();
+  EXPECT_CALL(
+      *jni_, ImageProducerTextureEntryOnHardwareBufferReleased(_, kBufferA, -1))
+      .WillOnce(Invoke([released](auto, auto, int) { released->Signal(); }));
+  RunFrame(
+      [&]() { texture->requests->status = ReleaseFence::Status::kSignaled; });
+  ASSERT_FALSE(released->WaitWithTimeout(fml::TimeDelta::FromSeconds(2)));
   FinishFrame();
+}
+
+TEST_F(ImageExternalTextureTest, FailedFenceDoesNotAuthorizeBufferReuse) {
+  auto texture = MakeTexture();
+  texture->requests->exportable = false;
+  texture->requests->status = ReleaseFence::Status::kFailed;
+  EXPECT_CALL(*jni_, ImageProducerTextureEntryOnHardwareBufferReleased(_, _, _))
+      .Times(0);
+
+  RunFrame([&]() {
+    texture->Sample(kBufferA);
+    texture->Sample(kBufferB);
+  });
+  FinishFrame();
+  ASSERT_EQ(texture->requests->want_fence.size(), 1u);
+  EXPECT_TRUE(texture->requests->want_fence[0]);
 }
 
 TEST_F(ImageExternalTextureTest, UnsampledBufferIsReleasedAtOnce) {

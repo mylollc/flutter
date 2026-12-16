@@ -25,6 +25,19 @@ namespace {
 constexpr fml::TimeDelta kReleasePollInterval =
     fml::TimeDelta::FromMilliseconds(1);
 
+ReleaseFence::Status PollReleaseFd(int fd) {
+  struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+  const int result = ::poll(&pfd, 1, 0);
+  if (result == 0 || (result < 0 && errno == EINTR)) {
+    return ReleaseFence::Status::kPending;
+  }
+  if (result == 1 && (pfd.revents & POLLIN) &&
+      !(pfd.revents & (POLLERR | POLLNVAL))) {
+    return ReleaseFence::Status::kSignaled;
+  }
+  return ReleaseFence::Status::kFailed;
+}
+
 }  // namespace
 
 // Hands the buffers a texture has stopped drawing back to their producer once
@@ -46,15 +59,14 @@ class ImageExternalTexture::BufferReleaser
         raster_task_runner_(std::move(raster_task_runner)) {}
 
   ~BufferReleaser() {
-    // No task is pending by now, so these are releases whose GPU work had not
-    // finished when the last owner let go; nothing will draw the buffers
-    // again, so they go back now.
-    for (const Deferred& deferred : deferred_) {
-      for (AHardwareBuffer* buffer : deferred.buffers) {
-        Release(buffer, -1);
-      }
+    // A raster runner being torn down can discard outstanding tasks. Sending
+    // -1 would tell a producer it can overwrite a buffer still in GPU use.
+    if (!pending_.empty() || !deferred_.empty()) {
+      FML_LOG(WARNING) << "Raster runner stopped with pending GPU releases.";
     }
   }
+
+  void WillSample() { maker_->WillSample(); }
 
   // Queue `buffer` for release once the current frame has been submitted.
   void Defer(AHardwareBuffer* buffer,
@@ -96,7 +108,7 @@ class ImageExternalTexture::BufferReleaser
 
   struct Deferred {
     std::vector<AHardwareBuffer*> buffers;
-    std::function<bool()> is_done;
+    std::function<ReleaseFence::Status()> poll;
   };
 
   void Flush() {
@@ -123,9 +135,15 @@ class ImageExternalTexture::BufferReleaser
       }
       return;
     }
-    if (fence.fd < 0 && fence.is_done && !fence.is_done()) {
-      if (raster_task_runner_) {
-        deferred_.push_back({std::move(to_release), std::move(fence.is_done)});
+    if (fence.fd < 0 && fence.poll) {
+      const auto status = fence.poll();
+      if (status == ReleaseFence::Status::kFailed ||
+          (status == ReleaseFence::Status::kPending && !raster_task_runner_)) {
+        FML_LOG(ERROR) << "Cannot safely release hardware buffers.";
+        return;
+      }
+      if (status == ReleaseFence::Status::kPending) {
+        deferred_.push_back({std::move(to_release), std::move(fence.poll)});
         SchedulePoll();
         return;
       }
@@ -144,10 +162,7 @@ class ImageExternalTexture::BufferReleaser
           auto shared_fd = std::make_shared<fml::UniqueFD>(fence.fd);
           to_release.erase(to_release.begin(), to_release.begin() + i);
           deferred_.push_back({std::move(to_release), [shared_fd]() {
-                                 struct pollfd pfd = {.fd = shared_fd->get(),
-                                                      .events = POLLIN,
-                                                      .revents = 0};
-                                 return ::poll(&pfd, 1, 0) == 1;
+                                 return PollReleaseFd(shared_fd->get());
                                }});
           SchedulePoll();
           return;
@@ -169,14 +184,19 @@ class ImageExternalTexture::BufferReleaser
   void Poll() {
     poll_posted_ = false;
     for (auto it = deferred_.begin(); it != deferred_.end();) {
-      if (it->is_done()) {
+      const auto status = it->poll();
+      if (status == ReleaseFence::Status::kPending) {
+        ++it;
+        continue;
+      }
+      if (status == ReleaseFence::Status::kSignaled) {
         for (AHardwareBuffer* buffer : it->buffers) {
           Release(buffer, -1);
         }
-        it = deferred_.erase(it);
       } else {
-        ++it;
+        FML_LOG(ERROR) << "GPU release fence failed; cannot reuse buffers.";
       }
+      it = deferred_.erase(it);
     }
     if (!deferred_.empty()) {
       SchedulePoll();
@@ -247,6 +267,9 @@ void ImageExternalTexture::Paint(PaintContext& context,
     ProcessFrame(context, ToSkRect(bounds));
   }
   if (dl_image_) {
+    if (sampled_wants_release_) {
+      GetReleaser().WillSample();
+    }
     context.canvas->DrawImageRect(
         dl_image_,                             // image
         DlRect::Make(dl_image_->GetBounds()),  // source rect
