@@ -18,6 +18,7 @@
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterExternalTexture.h"
 #include "flutter/shell/platform/embedder/embedder.h"
 #include "flutter/shell/platform/embedder/embedder_external_texture_metal.h"
+#include "flutter/shell/platform/embedder/embedder_surface_metal_skia.h"
 #include "flutter/testing/autoreleasepool_test.h"
 #include "flutter/testing/testing.h"
 #include "impeller/display_list/aiks_context.h"             // nogncheck
@@ -254,6 +255,21 @@ TEST_F(FlutterEmbedderExternalTextureTest, TestPopulateExternalTextureRGBA16Floa
   texture->Paint(context, bounds, /*freeze=*/false, sampling);
 
   gpuSurface->makeImageSnapshot();
+}
+
+TEST_F(FlutterEmbedderExternalTextureTest, SkiaUsesSRGBForBothDisplayFormats) {
+  for (const auto format : {MTLPixelFormatBGRA8Unorm, MTLPixelFormatRGBA16Float}) {
+    const auto info =
+        EmbedderSurfaceMetalSkia::GetBackingStoreColorInfo(static_cast<GrMTLPixelFormat>(format));
+    ASSERT_NE(info.colorSpace(), nullptr);
+    EXPECT_TRUE(info.colorSpace()->isSRGB());
+    EXPECT_EQ(info.colorType(),
+              format == MTLPixelFormatBGRA8Unorm ? kBGRA_8888_SkColorType : kRGBA_F16_SkColorType);
+  }
+  // Textures with hardware sRGB conversion do not use the FlutterSurface path.
+  EXPECT_EQ(EmbedderSurfaceMetalSkia::GetBackingStoreColorInfo(MTLPixelFormatBGRA8Unorm_sRGB)
+                .colorSpace(),
+            nullptr);
 }
 
 TEST_F(FlutterEmbedderExternalTextureTest, TestRGBA16FloatTextureUsesDisplayP3ColorSpace) {

@@ -11,6 +11,7 @@
 #include "flutter/fml/logging.h"
 #include "flutter/shell/gpu/gpu_surface_metal_delegate.h"
 #include "flutter/shell/platform/darwin/graphics/FlutterDarwinContextMetalSkia.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 
 FLUTTER_ASSERT_ARC
@@ -35,6 +36,24 @@ EmbedderSurfaceMetalSkia::EmbedderSurfaceMetalSkia(
 }
 
 EmbedderSurfaceMetalSkia::~EmbedderSurfaceMetalSkia() = default;
+
+SkColorInfo EmbedderSurfaceMetalSkia::GetBackingStoreColorInfo(GrMTLPixelFormat format) {
+  switch (format) {
+    case MTLPixelFormatRGBA16Float:
+      // Extended sRGB retains highlights and the UI's usual gamma-space blending.
+      return {kRGBA_F16_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB()};
+#if defined(FLUTTER_MACOS_SRGB_BACKING_STORES)
+    case MTLPixelFormatBGRA8Unorm:
+      // FlutterSurface uses sRGB on SDR displays. Without a destination color space,
+      // Skia would draw linear Display P3 external textures without converting them.
+      return {kBGRA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB()};
+#endif
+    case MTLPixelFormatRGBA8Unorm:
+      return {kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr};
+    default:
+      return {kBGRA_8888_SkColorType, kPremul_SkAlphaType, nullptr};
+  }
+}
 
 bool EmbedderSurfaceMetalSkia::IsValid() const {
   return valid_;

@@ -71,6 +71,41 @@ class BlockingSchedulingReceipt final : public CommandBufferSchedulingReceipt {
 using ContextMTLTest = PlaygroundTest;
 INSTANTIATE_METAL_PLAYGROUND_SUITE(ContextMTLTest);
 
+TEST_P(ContextMTLTest, DisplayChangesKeepDecoderCapabilitiesStable) {
+  auto& context = ContextMTL::Cast(*GetContext());
+  const auto original = context.GetCapabilities();
+  const auto initial_format = original->GetDefaultColorFormat();
+  const auto other_format = initial_format == PixelFormat::kR16G16B16A16Float
+                                ? PixelFormat::kB8G8R8A8UNormInt
+                                : PixelFormat::kR16G16B16A16Float;
+  // Like the decoder, borrow the shared_ptr itself across a format change.
+  const auto& borrowed = context.GetCapabilities();
+  std::thread writer([&] {
+    context.UpdateOffscreenLayerPixelFormat(other_format);
+  });
+  writer.join();
+  EXPECT_EQ(borrowed, original);
+  const auto changed = context.GetCapabilities();
+  EXPECT_EQ(changed->GetDefaultColorFormat(), other_format);
+  EXPECT_TRUE(context.UpdateOffscreenLayerPixelFormat(other_format));
+  EXPECT_EQ(context.GetCapabilities(), changed);
+  EXPECT_TRUE(context.UpdateOffscreenLayerPixelFormat(initial_format));
+  EXPECT_EQ(context.GetCapabilities(), original);
+}
+
+TEST_P(ContextMTLTest, SameFormatRetainsPlaygroundCapabilities) {
+  auto& context = ContextMTL::Cast(*GetContext());
+  const auto original = context.GetCapabilities();
+  const auto format = original->GetDefaultColorFormat();
+  const std::shared_ptr<const Capabilities> replacement =
+      CapabilitiesBuilder().SetDefaultColorFormat(format).Build();
+  context.SetCapabilities(replacement);
+  EXPECT_TRUE(context.UpdateOffscreenLayerPixelFormat(format));
+  EXPECT_EQ(context.GetCapabilities(), replacement);
+  context.SetCapabilities(original);
+  EXPECT_EQ(context.GetCapabilities(), original);
+}
+
 TEST_P(ContextMTLTest, FlushTask) {
   auto& context_mtl = ContextMTL::Cast(*GetContext());
 

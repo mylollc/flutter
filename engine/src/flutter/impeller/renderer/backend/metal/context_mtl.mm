@@ -171,10 +171,8 @@ ContextMTL::ContextMTL(
     }
   }
 
-  device_capabilities_ =
-      InferMetalCapabilities(device_, pixel_format_override.has_value()
-                                          ? pixel_format_override.value()
-                                          : PixelFormat::kB8G8R8A8UNormInt);
+  UpdateOffscreenLayerPixelFormat(
+      pixel_format_override.value_or(PixelFormat::kB8G8R8A8UNormInt));
   command_queue_ip_ = std::make_shared<CommandQueue>();
 #ifdef IMPELLER_DEBUG
   gpu_tracer_ = std::make_shared<GPUTracerMTL>();
@@ -410,17 +408,30 @@ id<MTLDevice> ContextMTL::GetMTLDevice() const {
 }
 
 const std::shared_ptr<const Capabilities>& ContextMTL::GetCapabilities() const {
-  return device_capabilities_;
+  return *active_capabilities_.load(std::memory_order_acquire);
 }
 
 void ContextMTL::SetCapabilities(
     const std::shared_ptr<const Capabilities>& capabilities) {
-  device_capabilities_ = capabilities;
+  playground_capabilities_ = capabilities;
+  active_capabilities_.store(&playground_capabilities_,
+                             std::memory_order_release);
 }
 
 // |Context|
 bool ContextMTL::UpdateOffscreenLayerPixelFormat(PixelFormat format) {
-  device_capabilities_ = InferMetalCapabilities(device_, format);
+  // The macOS compositor wraps a backing store every frame. Only consult the
+  // cache on a format change, and query Metal just once per distinct format.
+  const auto& current = GetCapabilities();
+  if (current && current->GetDefaultColorFormat() == format) {
+    return true;
+  }
+  Lock lock(capabilities_mutex_);
+  auto [entry, inserted] = capabilities_by_format_.try_emplace(format);
+  if (inserted) {
+    entry->second = InferMetalCapabilities(device_, format);
+  }
+  active_capabilities_.store(&entry->second, std::memory_order_release);
   return true;
 }
 

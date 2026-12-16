@@ -7,7 +7,9 @@
 
 #include <Metal/Metal.h>
 
+#include <atomic>
 #include <deque>
+#include <map>
 #include <string>
 
 #include "flutter/fml/concurrent_message_loop.h"
@@ -133,6 +135,7 @@ class ContextMTL final : public Context,
   // |Context|
   RuntimeStageBackend GetRuntimeStageBackend() const override;
 
+  // Playground-only override. Install or restore while the context is idle.
   void SetCapabilities(const std::shared_ptr<const Capabilities>& capabilities);
 
   // |Context|
@@ -187,7 +190,16 @@ class ContextMTL final : public Context,
   std::shared_ptr<PipelineLibraryMTL> pipeline_library_;
   std::shared_ptr<SamplerLibrary> sampler_library_;
   std::shared_ptr<AllocatorMTL> resource_allocator_;
-  std::shared_ptr<const Capabilities> device_capabilities_;
+  // GetCapabilities returns a reference to the shared_ptr itself. Keep each
+  // device snapshot at a stable address until context teardown, even across
+  // concurrent image decodes and changes of display format.
+  using CapabilitiesRef = std::shared_ptr<const Capabilities>;
+  Mutex capabilities_mutex_;
+  std::map<PixelFormat, CapabilitiesRef> capabilities_by_format_
+      IPLR_GUARDED_BY(capabilities_mutex_);
+  CapabilitiesRef playground_capabilities_;
+  std::atomic<const CapabilitiesRef*> active_capabilities_{
+      &playground_capabilities_};
   std::shared_ptr<const fml::SyncSwitch> is_gpu_disabled_sync_switch_;
   std::shared_ptr<GpuSubmissionTracker> submission_tracker_ =
       std::make_shared<GpuSubmissionTracker>();

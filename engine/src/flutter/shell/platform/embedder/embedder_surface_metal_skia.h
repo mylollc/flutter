@@ -13,6 +13,7 @@
 #include "flutter/shell/platform/embedder/embedder_external_view_embedder.h"
 #include "flutter/shell/platform/embedder/embedder_surface.h"
 
+#include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkSurface.h"
 
 namespace flutter {
@@ -36,6 +37,8 @@ class EmbedderSurfaceMetalSkia final : public EmbedderSurface,
       std::shared_ptr<EmbedderExternalViewEmbedder> external_view_embedder);
 
   ~EmbedderSurfaceMetalSkia() override;
+
+  static SkColorInfo GetBackingStoreColorInfo(GrMTLPixelFormat format);
 
  private:
   bool valid_ = false;

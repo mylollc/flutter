@@ -237,6 +237,11 @@ config("embedder_internal_library_config") {
     # Don't export the embedder.h API surface.
     "FLUTTER_NO_EXPORT",
   ]
+  if (is_mac) {
+    # FlutterSurface tags its BGRA8 IOSurfaces as sRGB. Public Metal embedders
+    # can use the same pixel format for other color spaces.
+    defines += [ "FLUTTER_MACOS_SRGB_BACKING_STORES" ]
+  }
 }
 
 test_fixtures("fixtures") {
