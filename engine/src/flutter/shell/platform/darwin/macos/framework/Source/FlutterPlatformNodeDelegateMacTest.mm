@@ -8,6 +8,7 @@
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterDartProject_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterEngine_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterPlatformNodeDelegateMac.h"
+#import "flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputPlugin.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputSemanticsObject.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewControllerTestUtils.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController_Internal.h"
@@ -317,6 +318,84 @@ TEST(FlutterPlatformNodeDelegateMac, TextFieldUsesFlutterTextField) {
   EXPECT_EQ([native_text_field.stringValue isEqualToString:@"textfield"], YES);
 }
 
+// Keyboard focus reaching a text field (a click, Tab) makes the field the
+// field editor's client, as VoiceOver focusing it does. Before, the field
+// editor stayed first responder on its own, outside the field, and was the
+// focused accessibility element: an unnamed text area whose parent was the
+// window, so VoiceOver's next move left the window's content.
+TEST(FlutterPlatformNodeDelegateMac, KeyboardFocusOnTextFieldStartsEditing) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  [viewController loadView];
+
+  // Creates a NSWindow so that the native text field can become first responder.
+  NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                                 styleMask:NSBorderlessWindowMask
+                                                   backing:NSBackingStoreBuffered
+                                                     defer:NO];
+  window.contentView = viewController.view;
+  engine.semanticsEnabled = YES;
+
+  auto bridge = viewController.accessibilityBridge.lock();
+  FlutterSemanticsNode2 root = {};
+  FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
+  FlutterSemanticsFlags child_flags = FlutterSemanticsFlags{
+      .is_focused = FlutterTristate::kFlutterTristateTrue, .is_text_field = true};
+  root.id = 0;
+  root.flags2 = &flags;
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  root.actions = static_cast<FlutterSemanticsAction>(0);
+  root.label = "root";
+  root.hint = "";
+  root.value = "";
+  root.increased_value = "";
+  root.decreased_value = "";
+  root.tooltip = "";
+  root.child_count = 1;
+  int32_t children[] = {1};
+  root.children_in_traversal_order = children;
+  root.custom_accessibility_actions_count = 0;
+  root.identifier = "";
+  root.rect = {0, 0, 100, 100};  // LTRB
+  root.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+
+  FlutterSemanticsNode2 child1 = {};
+  child1.id = 1;
+  child1.flags2 = &child_flags;
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  child1.actions = static_cast<FlutterSemanticsAction>(0);
+  child1.label = "Search";
+  child1.hint = "";
+  child1.value = "";
+  child1.increased_value = "";
+  child1.decreased_value = "";
+  child1.tooltip = "";
+  child1.text_selection_base = -1;
+  child1.text_selection_extent = -1;
+  child1.child_count = 0;
+  child1.custom_accessibility_actions_count = 0;
+  child1.identifier = "";
+  child1.rect = {0, 0, 50, 50};  // LTRB
+  child1.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(child1);
+
+  bridge->CommitUpdates();
+
+  auto root_platform_node_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(0).lock();
+  auto child_platform_node_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
+  id native_accessibility = child_platform_node_delegate->GetNativeViewAccessible();
+  ASSERT_TRUE([native_accessibility isKindOfClass:[FlutterTextField class]]);
+  FlutterTextField* native_text_field = (FlutterTextField*)native_accessibility;
+
+  EXPECT_EQ(engine.textInputPlugin.client, native_text_field);
+  // The field sits in the tree: its parent is the root's element, which
+  // lists it among its children.
+  EXPECT_EQ([native_text_field accessibilityParent],
+            root_platform_node_delegate-> GetNativeViewAccessible());
+  [engine shutDownEngine];
+}
+
 // A disabled (but otherwise editable) text field must be exposed as static text
 // rather than a `FlutterTextField`. This exercises the `!IsReadOnlyOrDisabled()`
 // guard in `Init`: the `GetData()` override rewrites the role to `kStaticText`,
@@ -480,6 +559,94 @@ TEST(FlutterPlatformNodeDelegateMac, ChangingFlagsUpdatesNativeViewAccessible) {
 
   native_accessibility = child_platform_node_delegate->GetNativeViewAccessible();
   EXPECT_TRUE([[native_accessibility className] isEqualToString:@"AXPlatformNodeCocoa"]);
+}
+
+// A control that is off (hasEnabledState without isEnabled) reaches macOS as
+// not enabled (AXEnabled = NO), so VoiceOver reads it as "dimmed". Before the
+// accessibility bridge set the node's restriction, every Flutter button and
+// checkbox on the Mac reported AXEnabled = YES, whatever the app said.
+// AppKit reads an element only through the selectors that
+// isAccessibilitySelectorAllowed: allows, so a disabled control must still
+// allow its getters (its role, name and enabled state), and refuse only its
+// setters and actions.
+TEST(FlutterPlatformNodeDelegateMac, DisabledControlsAreNotAccessibilityEnabled) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  [viewController loadView];
+  engine.semanticsEnabled = YES;
+  auto bridge = viewController.accessibilityBridge.lock();
+
+  FlutterSemanticsFlags root_flags = FlutterSemanticsFlags{};
+  FlutterSemanticsFlags disabled_button_flags = FlutterSemanticsFlags{
+      .is_enabled = FlutterTristate::kFlutterTristateFalse, .is_button = true};
+  FlutterSemanticsFlags enabled_button_flags =
+      FlutterSemanticsFlags{.is_enabled = FlutterTristate::kFlutterTristateTrue, .is_button = true};
+  FlutterSemanticsFlags disabled_checkbox_flags =
+      FlutterSemanticsFlags{.is_checked = FlutterCheckState::kFlutterCheckStateTrue,
+                            .is_enabled = FlutterTristate::kFlutterTristateFalse};
+
+  auto add_node = [&bridge](int32_t id, const char* label, FlutterSemanticsFlags* flags,
+                            FlutterSemanticsAction actions, size_t child_count,
+                            const int32_t* children) {
+    FlutterSemanticsNode2 node = {};
+    node.id = id;
+    node.flags2 = flags;
+    node.actions = actions;
+    node.text_selection_base = -1;
+    node.text_selection_extent = -1;
+    node.label = label;
+    node.hint = "";
+    node.value = "";
+    node.increased_value = "";
+    node.decreased_value = "";
+    node.tooltip = "";
+    node.child_count = child_count;
+    node.children_in_traversal_order = children;
+    node.custom_accessibility_actions_count = 0;
+    node.identifier = "";
+    node.rect = {0, 0, 100, 100};  // LTRB
+    node.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    bridge->AddFlutterSemanticsNodeUpdate(node);
+  };
+  int32_t children[] = {1, 2, 3};
+  // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
+  add_node(0, "root", &root_flags, static_cast<FlutterSemanticsAction>(0), 3, children);
+  add_node(1, "Ignore untagged faces", &disabled_button_flags,
+           static_cast<FlutterSemanticsAction>(0), 0, nullptr);
+  add_node(2, "Rescan faces", &enabled_button_flags,
+           FlutterSemanticsAction::kFlutterSemanticsActionTap, 0, nullptr);
+  add_node(3, "Info", &disabled_checkbox_flags, static_cast<FlutterSemanticsAction>(0), 0, nullptr);
+  // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
+  bridge->CommitUpdates();
+
+  id disabled_button =
+      bridge->GetFlutterPlatformNodeDelegateFromID(1).lock()->GetNativeViewAccessible();
+  ASSERT_NE(disabled_button, nil);
+  EXPECT_TRUE([[disabled_button accessibilityRole] isEqualToString:NSAccessibilityButtonRole]);
+  EXPECT_FALSE([disabled_button isAccessibilityEnabled]);
+  EXPECT_TRUE([disabled_button isAccessibilitySelectorAllowed:@selector(accessibilityRole)]);
+  EXPECT_TRUE([disabled_button isAccessibilitySelectorAllowed:@selector(accessibilityLabel)]);
+  EXPECT_TRUE([disabled_button isAccessibilitySelectorAllowed:@selector(isAccessibilityEnabled)]);
+  EXPECT_FALSE(
+      [disabled_button isAccessibilitySelectorAllowed:@selector(accessibilityPerformPress)]);
+  EXPECT_FALSE(
+      [disabled_button isAccessibilitySelectorAllowed:@selector(setAccessibilityFocused:)]);
+  EXPECT_FALSE([disabled_button isAccessibilitySelectorAllowed:@selector(setAccessibilityValue:)]);
+
+  id enabled_button =
+      bridge->GetFlutterPlatformNodeDelegateFromID(2).lock()->GetNativeViewAccessible();
+  ASSERT_NE(enabled_button, nil);
+  EXPECT_TRUE([[enabled_button accessibilityRole] isEqualToString:NSAccessibilityButtonRole]);
+  EXPECT_TRUE([enabled_button isAccessibilityEnabled]);
+
+  id disabled_checkbox =
+      bridge->GetFlutterPlatformNodeDelegateFromID(3).lock()->GetNativeViewAccessible();
+  ASSERT_NE(disabled_checkbox, nil);
+  EXPECT_TRUE([[disabled_checkbox accessibilityRole] isEqualToString:NSAccessibilityCheckBoxRole]);
+  EXPECT_FALSE([disabled_checkbox isAccessibilityEnabled]);
+  EXPECT_TRUE([disabled_checkbox isAccessibilitySelectorAllowed:@selector(accessibilityValue)]);
+
+  [engine shutDownEngine];
 }
 
 }  // namespace flutter::testing

@@ -47,7 +47,10 @@ void VsyncWaiter::AsyncWaitForVsync(const Callback& callback) {
 
 void VsyncWaiter::FireCallback(fml::TimePoint frame_start_time,
                                fml::TimePoint frame_target_time) {
+  // iOS display-link timestamps may lead the current engine clock.
+#if !defined(FML_OS_IOS)
   FML_DCHECK(fml::TimePoint::Now() >= frame_start_time);
+#endif
 
   Callback callback;
 

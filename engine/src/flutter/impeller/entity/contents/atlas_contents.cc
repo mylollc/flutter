@@ -196,6 +196,8 @@ bool AtlasContents::Render(const ContentContext& renderer,
 
     FS::FragInfo frag_info;
     frag_info.alpha = alpha_;
+    frag_info.color_space =
+        static_cast<Scalar>(geometry_->GetAtlas()->GetTextureDescriptor().color_space);
     FS::BindFragInfo(pass, data_host_buffer.EmplaceUniform((frag_info)));
     FS::BindTextureSampler(pass, geometry_->GetAtlas(), dst_sampler);
     return pass.Draw().ok();

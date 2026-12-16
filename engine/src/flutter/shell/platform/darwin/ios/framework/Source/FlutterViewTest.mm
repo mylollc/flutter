@@ -238,12 +238,12 @@ FLUTTER_ASSERT_ARC
   return view;
 }
 
-- (void)testWideGamutViewSetsBGRA10XRPixelFormat {
+- (void)testWideGamutViewSetsRGBA16FloatPixelFormat {
   FlutterView* view = [self createViewInWindowWithWideGamut:YES];
-  // On a wide gamut capable device, the pixel format should be BGRA10_XR.
+  // On a wide gamut capable device, the pixel format should be RGBA16Float.
   // On non-wide-gamut devices, it falls back to BGRA8Unorm.
   if ([view isWideGamutSupported]) {
-    XCTAssertEqual(view.pixelFormat, MTLPixelFormatBGRA10_XR);
+    XCTAssertEqual(view.pixelFormat, MTLPixelFormatRGBA16Float);
   } else {
     XCTAssertEqual(view.pixelFormat, MTLPixelFormatBGRA8Unorm);
   }

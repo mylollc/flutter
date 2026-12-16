@@ -827,8 +827,9 @@ static void CommonInit(FlutterViewController* controller, FlutterEngine* engine)
   if (screen == nil) {
     return;
   }
-  BOOL screenSupportsP3 = [screen canRepresentDisplayGamut:NSDisplayGamutP3];
-  [self.flutterView setEnableWideGamut:screenSupportsP3];
+  BOOL needsExtendedRange = [screen canRepresentDisplayGamut:NSDisplayGamutP3] ||
+                            screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0;
+  [self.flutterView setEnableWideGamut:needsExtendedRange];
 }
 
 - (NSString*)lookupKeyForAsset:(NSString*)asset {

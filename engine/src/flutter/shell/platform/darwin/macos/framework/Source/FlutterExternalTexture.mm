@@ -43,8 +43,12 @@
   if (pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
       pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
     return [self populateTextureFromYUVAPixelBuffer:pixelBuffer textureOut:textureOut];
-  } else if (pixel_format == kCVPixelFormatType_32BGRA) {
-    return [self populateTextureFromRGBAPixelBuffer:pixelBuffer textureOut:textureOut];
+  } else if (pixel_format == kCVPixelFormatType_32BGRA ||
+             pixel_format == kCVPixelFormatType_64RGBAHalf) {
+    MTLPixelFormat format = pixel_format == kCVPixelFormatType_64RGBAHalf
+                                ? MTLPixelFormatRGBA16Float
+                                : MTLPixelFormatBGRA8Unorm;
+    return [self populateTextureFromRGBAPixelBuffer:pixelBuffer format:format textureOut:textureOut];
   } else {
     NSLog(@"Unsupported pixel format: %d", pixel_format);
     return NO;
@@ -110,6 +114,7 @@
 }
 
 - (BOOL)populateTextureFromRGBAPixelBuffer:(nonnull CVPixelBufferRef)pixelBuffer
+                                    format:(MTLPixelFormat)format
                                 textureOut:(nonnull FlutterMetalExternalTexture*)textureOut {
   SkISize textureSize =
       SkISize::Make(CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer));
@@ -120,7 +125,7 @@
                                                 /*textureCache=*/_darwinMetalContext.textureCache,
                                                 /*sourceImage=*/pixelBuffer,
                                                 /*textureAttributes=*/nullptr,
-                                                /*pixelFormat=*/MTLPixelFormatBGRA8Unorm,
+                                                /*pixelFormat=*/format,
                                                 /*width=*/textureSize.width(),
                                                 /*height=*/textureSize.height(),
                                                 /*planeIndex=*/0u,

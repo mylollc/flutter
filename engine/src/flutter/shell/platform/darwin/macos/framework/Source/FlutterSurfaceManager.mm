@@ -74,6 +74,10 @@ static void UpdateContentSubLayers(CALayer* layer,
 
   while (layer.sublayers.count < paintRegion.size()) {
     CALayer* newLayer = [CALayer layer];
+    newLayer.contentsFormat = layer.contentsFormat;
+    if (@available(macOS 14.0, *)) {
+      newLayer.wantsExtendedDynamicRangeContent = layer.wantsExtendedDynamicRangeContent;
+    }
     [layer addSublayer:newLayer];
   }
 
@@ -132,6 +136,11 @@ static void UpdateContentSubLayers(CALayer* layer,
 
   // Clear front surfaces — they will be replaced on the next present.
   [_frontSurfaces removeAllObjects];
+  // Recreate the backing layers with the new format only on a gamut change.
+  for (CALayer* layer in _layers) {
+    [layer removeFromSuperlayer];
+  }
+  [_layers removeAllObjects];
 }
 
 - (FlutterBackBufferCache*)backBufferCache {
@@ -192,6 +201,12 @@ static void UpdateContentSubLayers(CALayer* layer,
   }
   while (_layers.count < _frontSurfaces.count) {
     CALayer* layer = [CALayer layer];
+    if (_wideGamut) {
+      layer.contentsFormat = kCAContentsFormatRGBA16Float;
+      if (@available(macOS 14.0, *)) {
+        layer.wantsExtendedDynamicRangeContent = YES;
+      }
+    }
     [_containingLayer addSublayer:layer];
     [_layers addObject:layer];
   }

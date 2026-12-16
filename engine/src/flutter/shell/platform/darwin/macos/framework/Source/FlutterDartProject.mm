@@ -18,10 +18,8 @@ static BOOL DoesHardwareSupportWideGamut() {
   static dispatch_once_t once_token = 0;
   dispatch_once(&once_token, ^{
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    // Wide gamut on macOS requires Apple3+ GPU family (Apple Silicon M1+).
-    // This uses 10-bit BGRA format (same as iOS) for consistency.
-    // Intel Macs (Mac1/Mac2 family) do not support wide gamut.
-    result = [device supportsFamily:MTLGPUFamilyApple3];
+    // Unlike BGRA10_XR, half-float targets are available on desktop GPUs too.
+    result = [device supportsFamily:MTLGPUFamilyApple3] || [device supportsFamily:MTLGPUFamilyMac2];
   });
   return result;
 }

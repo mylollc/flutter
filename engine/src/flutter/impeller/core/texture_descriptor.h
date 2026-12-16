@@ -22,6 +22,18 @@ enum class CompressionType {
   kLossy,
 };
 
+//------------------------------------------------------------------------------
+/// @brief      Color conversion required when drawing a texture. Values are
+///             shared with TextureRegistry.ImageTextureEntry and
+///             IPConvertTextureColor in color.glsl. Keep ordinary sRGB at zero.
+enum class ColorSpace : uint8_t {
+  kSRGB = 0,             // Already in the destination space.
+  kDisplayP3 = 1,        // Gamma-encoded Display P3 targeting sRGB.
+  kLinearDisplayP3 = 2,  // Linear Display P3 targeting sRGB.
+  kLinearP3Native = 3,   // Linear Display P3 targeting Display P3.
+  kLinearSRGB = 4,       // Linear scRGB targeting sRGB.
+};
+
 constexpr const char* CompressionTypeToString(CompressionType type) {
   switch (type) {
     case CompressionType::kLossless:
@@ -48,6 +60,7 @@ struct TextureDescriptor {
   /// The number of layers in a `kTexture2DArray`. Ignored by other texture
   /// types (a cube map implies 6 layers from its type).
   uint16_t array_layer_count = 1u;
+  ColorSpace color_space = ColorSpace::kSRGB;
 
   /// @brief The number of bytes required to store an image of the given texel
   ///        dimensions in this format. Block-compressed formats round the

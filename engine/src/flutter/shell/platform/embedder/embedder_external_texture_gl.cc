@@ -26,6 +26,14 @@
 #include "third_party/skia/include/gpu/ganesh/gl/GrGLBackendSurface.h"
 #include "third_party/skia/include/gpu/ganesh/gl/GrGLTypes.h"
 
+// GL_RGBA16F_EXT is defined in GLES2/gl2ext.h (0x881A). Reported by the
+// embedder's external texture callback for FP16 textures; used here to pick
+// kRGBA_F16_SkColorType so Skia doesn't reject the HDR texture with a
+// color-type mismatch.
+#ifndef GL_RGBA16F_EXT
+#define GL_RGBA16F_EXT 0x881A
+#endif
+
 namespace flutter {
 
 EmbedderExternalTextureGL::EmbedderExternalTextureGL(
@@ -107,13 +115,20 @@ sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureSkia(
   auto gr_backend_texture = GrBackendTextures::MakeGL(
       width, height, skgpu::Mipmapped::kNo, gr_texture_info);
   SkImages::TextureReleaseProc release_proc = texture->destruction_callback;
+  const bool is_f16 = (texture->format == GL_RGBA16F_EXT);
+  const SkColorType color_type =
+      is_f16 ? kRGBA_F16_SkColorType : kRGBA_8888_SkColorType;
+  // External FP16 data is linear scRGB. Skia converts to the destination
+  // color space, which differs between Windows and Wayland.
+  sk_sp<SkColorSpace> color_space =
+      is_f16 ? SkColorSpace::MakeSRGBLinear() : nullptr;
   auto image =
       SkImages::BorrowTextureFrom(context,                   // context
                                   gr_backend_texture,        // texture handle
                                   kTopLeft_GrSurfaceOrigin,  // origin
-                                  kRGBA_8888_SkColorType,    // color type
+                                  color_type,                // color type
                                   kPremul_SkAlphaType,       // alpha type
-                                  nullptr,                   // colorspace
+                                  color_space,               // colorspace
                                   release_proc,       // texture release proc
                                   texture->user_data  // texture release context
       );
@@ -150,14 +165,19 @@ sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureImpeller(
     }
   });
 
-  if (texture->format != GL_RGBA8) {
-    FML_LOG(ERROR) << "Only support GL_RGBA8 format now";
+  const bool is_f16 = texture->format == GL_RGBA16F_EXT;
+  if (!is_f16 && texture->format != GL_RGBA8) {
+    FML_LOG(ERROR) << "Unsupported external GL texture format: " << texture->format;
     return nullptr;
   }
 
   impeller::TextureDescriptor desc;
   desc.size = impeller::ISize(texture->width, texture->height);
-  desc.format = impeller::PixelFormat::kR8G8B8A8UNormInt;
+  desc.format = is_f16 ? impeller::PixelFormat::kR16G16B16A16Float
+                       : impeller::PixelFormat::kR8G8B8A8UNormInt;
+  if (is_f16) {
+    desc.color_space = impeller::ColorSpace::kLinearSRGB;
+  }
 
   impeller::ContextGLES& context =
       impeller::ContextGLES::Cast(*aiks_context->GetContext());

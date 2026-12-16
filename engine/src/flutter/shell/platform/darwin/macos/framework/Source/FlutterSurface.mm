@@ -59,7 +59,7 @@
     self->_ioSurface.Reset([FlutterSurface createIOSurfaceWithSize:size
                                                    enableWideGamut:enableWideGamut]);
     MTLPixelFormat pixelFormat =
-        enableWideGamut ? MTLPixelFormatBGRA10_XR : MTLPixelFormatBGRA8Unorm;
+        enableWideGamut ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
     self->_texture = [FlutterSurface createTextureForIOSurface:_ioSurface
                                                           size:size
                                                         device:device
@@ -93,8 +93,8 @@
   unsigned pixelFormat;
   unsigned bytesPerElement;
   if (enableWideGamut) {
-    // 10-bit wide gamut format (same as iOS)
-    pixelFormat = kCVPixelFormatType_40ARGBLEWideGamut;
+    // Half float preserves EDR highlights beyond the 10-bit XR range.
+    pixelFormat = kCVPixelFormatType_64RGBAHalf;
     bytesPerElement = 8;
   } else {
     pixelFormat = kCVPixelFormatType_32BGRA;
@@ -132,7 +132,6 @@
                                                      mipmapped:NO];
   textureDescriptor.usage =
       MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
-  // plane = 0 for BGRA.
   return [device newTextureWithDescriptor:textureDescriptor iosurface:surface plane:0];
 }
 

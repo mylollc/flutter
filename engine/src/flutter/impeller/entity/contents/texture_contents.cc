@@ -10,6 +10,7 @@
 
 #include "fml/logging.h"
 #include "impeller/core/formats.h"
+#include "impeller/core/texture_descriptor.h"
 #include "impeller/entity/contents/content_context.h"
 #include "impeller/entity/entity.h"
 #include "impeller/entity/texture_fill.frag.h"
@@ -117,8 +118,10 @@ bool TextureContents::Render(const ContentContext& renderer,
 
 #if defined(IMPELLER_ENABLE_OPENGLES) && !defined(FML_OS_EMSCRIPTEN)
   using FSExternal = TiledTextureFillExternalFragmentShader;
-  bool is_external_texture =
+  const bool is_external_texture =
       texture_->GetTextureDescriptor().type == TextureType::kTextureExternalOES;
+#else
+  constexpr bool is_external_texture = false;
 #endif  // IMPELLER_ENABLE_OPENGLES
 
   auto texture_coords =
@@ -176,7 +179,11 @@ bool TextureContents::Render(const ContentContext& renderer,
   pass.SetVertexBuffer(vertex_buffer);
   VS::BindFrameInfo(pass, data_host_buffer.EmplaceUniform(frame_info));
 
-  if (strict_source_rect_enabled_) {
+  const Scalar color_space =
+      static_cast<Scalar>(texture_->GetTextureDescriptor().color_space);
+
+  // External textures must use the OES bindings even for a strict source rect.
+  if (strict_source_rect_enabled_ && !is_external_texture) {
     // For a strict source rect, shrink the texture coordinate range by half a
     // texel to ensure that linear filtering does not sample anything outside
     // the source rect bounds.
@@ -186,6 +193,7 @@ bool TextureContents::Render(const ContentContext& renderer,
     FSStrict::FragInfo frag_info;
     frag_info.source_rect = Vector4(strict_texture_coords.GetLTRB());
     frag_info.alpha = GetOpacity();
+    frag_info.color_space = color_space;
     FSStrict::BindFragInfo(pass, data_host_buffer.EmplaceUniform((frag_info)));
     FSStrict::BindTextureSampler(
         pass, texture_,
@@ -199,6 +207,7 @@ bool TextureContents::Render(const ContentContext& renderer,
     frag_info.y_tile_mode =
         static_cast<Scalar>(sampler_descriptor_.height_address_mode);
     frag_info.alpha = GetOpacity();
+    frag_info.color_space = color_space;
     FSExternal::BindFragInfo(pass, data_host_buffer.EmplaceUniform(frag_info));
 
     SamplerDescriptor sampler_desc;
@@ -218,6 +227,7 @@ bool TextureContents::Render(const ContentContext& renderer,
   } else {
     FS::FragInfo frag_info;
     frag_info.alpha = GetOpacity();
+    frag_info.color_space = color_space;
     FS::BindFragInfo(pass, data_host_buffer.EmplaceUniform((frag_info)));
     FS::BindTextureSampler(
         pass, texture_,

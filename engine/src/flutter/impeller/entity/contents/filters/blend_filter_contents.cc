@@ -594,6 +594,8 @@ static std::optional<Entity> PipelineBlend(
           absorb_opacity == ColorFilterContents::AbsorbOpacity::kYes
               ? input->opacity
               : 1.0;
+      frag_info.color_space =
+          static_cast<Scalar>(input->texture->GetTextureDescriptor().color_space);
       FS::BindFragInfo(pass, data_host_buffer.EmplaceUniform(frag_info));
       VS::BindFrameInfo(pass, data_host_buffer.EmplaceUniform(frame_info));
 
@@ -720,6 +722,8 @@ std::optional<Entity> BlendFilterContents::CreateFramebufferAdvancedBlend(
 
       FS::FragInfo frag_info;
       frag_info.alpha = 1.0;
+      frag_info.color_space =
+          static_cast<Scalar>(dst_snapshot->texture->GetTextureDescriptor().color_space);
 
       std::array<VS::PerVertexData, 4> vertices = {
           VS::PerVertexData{{0, 0}, {0, 0}},

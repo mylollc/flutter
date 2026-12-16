@@ -22,6 +22,7 @@
 #include "flutter/fml/thread.h"
 #include "third_party/dart/runtime/bin/elf_loader.h"
 #include "third_party/dart/runtime/include/dart_native_api.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/gpu/GpuTypes.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
@@ -294,6 +295,8 @@ static std::optional<SkColorType> FlutterFormatToSkColorType(uint32_t format) {
       return kBGRA_8888_SkColorType;
     case GL_RGBA8:
       return kRGBA_8888_SkColorType;
+    case GL_RGBA16F:
+      return kRGBA_F16_SkColorType;
     default:
       FML_LOG(ERROR) << "Cannot convert format " << format
                      << " to SkColorType.";
@@ -853,6 +856,19 @@ InferPlatformViewCreationCallback(
   return nullptr;
 }
 
+#ifdef SHELL_ENABLE_GL
+// The color space of an OpenGL backing store (see MakeSkSurfaceFromBackingStore).
+static sk_sp<SkColorSpace> BackingStoreColorSpace(SkColorType color_type) {
+#if FML_OS_WIN
+  (void)color_type;
+  return SkColorSpace::MakeSRGB();
+#else
+  return color_type == kRGBA_F16_SkColorType ? SkColorSpace::MakeSRGBLinear()
+                                             : SkColorSpace::MakeSRGB();
+#endif  // FML_OS_WIN
+}
+#endif  // SHELL_ENABLE_GL
+
 static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
     GrDirectContext* context,
     const FlutterBackingStoreConfig& config,
@@ -924,12 +940,25 @@ static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
     return nullptr;
   }
 
+  // F16 backing stores use a linear color space where the presentation path
+  // tags its swap chain as linear and shows the store as it is (equivalent
+  // tagging on Wayland HDR). Writing gamma-encoded values into a
+  // linear-tagged surface brightens midtones. 8-bit backing stores keep gamma
+  // sRGB semantics.
+  //
+  // Windows is the exception: its F16 store is tagged (extended) sRGB, so
+  // Skia composites the UI in sRGB and text edges and translucent fills blend
+  // as on the 8-bit surface, and CompositorOpenGL::Present converts it to the
+  // linear scRGB swap chain in one pass. Compositing in linear light there
+  // made small text soft and see-through fills lighter.
+  sk_sp<SkColorSpace> color_space = BackingStoreColorSpace(color_type.value());
+
   auto surface = SkSurfaces::WrapBackendRenderTarget(
       context,                      //  context
       backend_render_target,        // backend render target
       kBottomLeft_GrSurfaceOrigin,  // surface origin
       color_type.value(),           // color type
-      SkColorSpace::MakeSRGB(),     // color space
+      color_space,                  // color space
       &surface_properties,          // surface properties
       static_cast<SkSurfaces::RenderTargetReleaseProc>(
           framebuffer->destruction_callback),  // release proc
@@ -971,12 +1000,15 @@ static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
     return nullptr;
   }
 
+  // See the matching F16 handling in the framebuffer variant above.
+  sk_sp<SkColorSpace> color_space = BackingStoreColorSpace(color_type.value());
+
   auto sk_surface = SkSurfaces::WrapBackendRenderTarget(
       context,                      //  context
       backend_render_target,        // backend render target
       kBottomLeft_GrSurfaceOrigin,  // surface origin
       color_type.value(),           // color type
-      SkColorSpace::MakeSRGB(),     // color space
+      color_space,                  // color space
       &surface_properties,          // surface properties
       static_cast<SkSurfaces::RenderTargetReleaseProc>(
           surface->destruction_callback),  // release proc
@@ -1104,13 +1136,40 @@ static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
 
   SkSurfaceProps surface_properties(0, kUnknown_SkPixelGeometry);
 
+  // The embedder's texture decides the surface's color type. This file is
+  // plain C++ and cannot include <Metal/MTLPixelFormat.h>, so the format
+  // values it needs are spelled out here.
+  constexpr GrMTLPixelFormat kMtlPixelFormatRGBA8Unorm = 70;
+  constexpr GrMTLPixelFormat kMtlPixelFormatBGRA8Unorm = 80;
+  constexpr GrMTLPixelFormat kMtlPixelFormatBGRA8Unorm_sRGB = 81;
+  constexpr GrMTLPixelFormat kMtlPixelFormatRGBA16Float = 115;
+  SkColorType color_type = kBGRA_8888_SkColorType;
+  sk_sp<SkColorSpace> color_space = nullptr;
+  switch (GrBackendFormats::AsMtlFormat(backend_texture.getBackendFormat())) {
+    case kMtlPixelFormatRGBA16Float:
+      // F16 with sRGB gamma color space. The F16 pixel type gives >1.0 range
+      // for HDR/EDR content. Using sRGB (not linear) keeps alpha blending
+      // visually identical to the BGRA8 path: linear-space blending causes
+      // perceptible dimming on semi-transparent UI elements at midtones.
+      color_type = kRGBA_F16_SkColorType;
+      color_space = SkColorSpace::MakeSRGB();
+      break;
+    case kMtlPixelFormatRGBA8Unorm:
+      color_type = kRGBA_8888_SkColorType;
+      break;
+    case kMtlPixelFormatBGRA8Unorm:
+    case kMtlPixelFormatBGRA8Unorm_sRGB:
+    default:
+      break;
+  }
+
   auto surface = SkSurfaces::WrapBackendTexture(
       context,                   // context
       backend_texture,           // back-end texture
       kTopLeft_GrSurfaceOrigin,  // surface origin
       1,                         // sample count
-      kBGRA_8888_SkColorType,    // color type
-      nullptr,                   // color space
+      color_type,                // color type
+      color_space,               // color space
       &surface_properties,       // surface properties
       static_cast<SkSurfaces::TextureReleaseProc>(
           metal->texture.destruction_callback),  // release proc

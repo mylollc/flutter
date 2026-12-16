@@ -6,6 +6,7 @@
 
 #include "fml/logging.h"
 #include "impeller/core/formats.h"
+#include "impeller/core/texture_descriptor.h"
 #include "impeller/entity/contents/content_context.h"
 #include "impeller/entity/tiled_texture_fill.frag.h"
 #include "impeller/entity/tiled_texture_fill_external.frag.h"
@@ -160,6 +161,8 @@ bool TiledTextureContents::Render(const ContentContext& renderer,
           frag_info.y_tile_mode =
               static_cast<Scalar>(sampler_descriptor_.height_address_mode);
           frag_info.alpha = GetOpacityFactor();
+          frag_info.color_space =
+              static_cast<Scalar>(texture_->GetTextureDescriptor().color_space);
           FSExternal::BindFragInfo(pass,
                                    data_host_buffer.EmplaceUniform(frag_info));
 
@@ -200,6 +203,9 @@ bool TiledTextureContents::Render(const ContentContext& renderer,
         frag_info.alpha =
             GetOpacityFactor() *
             GetGeometry()->ComputeAlphaCoverage(entity.GetTransform());
+        frag_info.color_space = static_cast<Scalar>(
+            color_filter_ ? ColorSpace::kSRGB
+                          : texture_->GetTextureDescriptor().color_space);
         FS::BindFragInfo(pass, data_host_buffer.EmplaceUniform(frag_info));
 
         if (color_filter_) {

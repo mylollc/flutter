@@ -436,6 +436,8 @@ fml::StatusOr<RenderTarget> MakeDownsampleSubpass(
 
           TextureFillFragmentShader::FragInfo frag_info;
           frag_info.alpha = 1.0;
+          frag_info.color_space =
+              static_cast<Scalar>(input_texture->GetTextureDescriptor().color_space);
 
           const Quad& uvs = pass_args.uvs;
           std::array<VS::PerVertexData, 4> vertices = {

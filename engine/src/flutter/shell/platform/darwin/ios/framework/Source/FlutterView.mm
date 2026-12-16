@@ -182,7 +182,11 @@ static void PrintWideGamutWarningOnce() {
     if (_isWideGamutEnabled && self.isWideGamutSupported) {
       fml::CFRef<CGColorSpaceRef> srgb(CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB));
       layer.colorspace = srgb;
-      layer.pixelFormat = MTLPixelFormatBGRA10_XR;
+      layer.pixelFormat = MTLPixelFormatRGBA16Float;
+      layer.contentsFormat = kCAContentsFormatRGBA16Float;
+      if (@available(iOS 17.0, *)) {
+        layer.wantsExtendedDynamicRangeContent = YES;
+      }
     } else if (_isWideGamutEnabled && !self.isWideGamutSupported) {
       PrintWideGamutWarningOnce();
     }

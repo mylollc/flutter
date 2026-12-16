@@ -1496,6 +1496,9 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
 
     NSString* formatString;
     switch (pixelFormat) {
+      case kCVPixelFormatType_64RGBAHalf:
+        formatString = @"MTLPixelFormatRGBA16Float";
+        break;
       case kCVPixelFormatType_40ARGBLEWideGamut:
         formatString = @"MTLPixelFormatBGRA10_XR";
         break;
@@ -1837,6 +1840,22 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
 
 - (BOOL)unregisterTextureWithID:(int64_t)textureID {
   return _embedderAPI.UnregisterExternalTexture(_engine, textureID) == kSuccess;
+}
+
+- (void)releaseOnRenderThread:(id)object {
+  if (!object) {
+    return;
+  }
+  // Transfer an owning +1 reference to the render-thread task's baton, then let
+  // the captureless callback drop it (dealloc) once the raster runner drains.
+  void* baton = (__bridge_retained void*)object;
+  FlutterEngineResult result =
+      _embedderAPI.PostRenderThreadTask(_engine, [](void* b) { CFBridgingRelease(b); }, baton);
+  if (result != kSuccess) {
+    // The callback will not run (e.g. engine shutting down); release here so
+    // the reference is not leaked.
+    CFBridgingRelease(baton);
+  }
 }
 
 #pragma mark - Task runner integration

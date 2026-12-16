@@ -51,6 +51,12 @@ FLUTTER_ASSERT_ARC
     CAMetalLayer* layer = (CAMetalLayer*)self.layer;
 #pragma clang diagnostic pop
     layer.pixelFormat = pixelFormat;
+    if (pixelFormat == MTLPixelFormatRGBA16Float) {
+      layer.contentsFormat = kCAContentsFormatRGBA16Float;
+      if (@available(iOS 17.0, *)) {
+        layer.wantsExtendedDynamicRangeContent = YES;
+      }
+    }
     if (pixelFormat == MTLPixelFormatRGBA16Float || pixelFormat == MTLPixelFormatBGRA10_XR) {
       self->_colorSpaceRef = fml::CFRef(CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB));
       layer.colorspace = self->_colorSpaceRef;
