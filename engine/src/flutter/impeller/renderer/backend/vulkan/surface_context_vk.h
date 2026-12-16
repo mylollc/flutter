@@ -84,6 +84,9 @@ class SurfaceContextVK : public Context,
 
   [[nodiscard]] bool SetSwapchain(std::shared_ptr<SwapchainVK> swapchain);
 
+  /// Current swapchain format, or eUndefined if the surface was torn down.
+  vk::Format GetSurfaceFormat() const;
+
   std::unique_ptr<Surface> AcquireNextSurface();
 
   /// @brief Performs frame incrementing processes like AcquireNextSurface but

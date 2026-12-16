@@ -88,6 +88,10 @@ bool SurfaceContextVK::SetSwapchain(std::shared_ptr<SwapchainVK> swapchain) {
   return true;
 }
 
+vk::Format SurfaceContextVK::GetSurfaceFormat() const {
+  return swapchain_ ? swapchain_->GetSurfaceFormat() : vk::Format::eUndefined;
+}
+
 std::unique_ptr<Surface> SurfaceContextVK::AcquireNextSurface() {
   TRACE_EVENT0("impeller", __FUNCTION__);
   auto surface = swapchain_ ? swapchain_->AcquireNextDrawable() : nullptr;

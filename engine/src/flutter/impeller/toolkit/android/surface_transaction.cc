@@ -4,11 +4,43 @@
 
 #include "flutter/impeller/toolkit/android/surface_transaction.h"
 
+#include <android/data_space.h>
+
+#include <atomic>
+#include <cmath>
+
 #include "flutter/impeller/toolkit/android/hardware_buffer.h"
 #include "flutter/impeller/toolkit/android/surface_control.h"
 #include "impeller/base/validation.h"
 
 namespace impeller::android {
+
+namespace {
+// App-declared HDR/SDR headroom for the onscreen extended-range surface,
+// consumed by SetContents' ASurfaceTransaction_setExtendedRangeBrightness call.
+// Defaults to 1.0 (SDR), so non-HDR apps are unaffected. The embedder sets it
+// (FlutterRenderer.setHdrHeadroom -> FlutterJNI ->
+// SetExtendedRangeBrightnessRatio) to the display headroom it is rendering HDR
+// content against. Atomic: written on the platform thread, read on the raster
+// thread at present time.
+//
+// Android exposes a single onscreen surface and the HDR/SDR headroom is a
+// display-level property, so a module-level value (rather than per-surface
+// threading through the raster-thread-owned swapchain) is sufficient.
+std::atomic<float> g_extended_range_brightness_ratio{1.0f};
+}  // namespace
+
+void SetExtendedRangeBrightnessRatio(float ratio) {
+  // HDR/SDR ratios are >= 1.0 by definition; clamp so a stray value never
+  // signals an invalid (SDR-shrinking) range to the compositor.
+  g_extended_range_brightness_ratio.store(
+      std::isfinite(ratio) && ratio >= 1.0f ? ratio : 1.0f,
+      std::memory_order_relaxed);
+}
+
+float GetExtendedRangeBrightnessRatio() {
+  return g_extended_range_brightness_ratio.load(std::memory_order_relaxed);
+}
 
 SurfaceTransaction::SurfaceTransaction()
     : transaction_(WrappedSurfaceTransaction{
@@ -85,6 +117,23 @@ bool SurfaceTransaction::SetContents(const SurfaceControl* control,
       buffer->GetHandle(),                                     //
       acquire_fence.is_valid() ? acquire_fence.release() : -1  //
   );
+
+  if (buffer->GetDescriptor().format !=
+      HardwareBufferFormat::kR16G16B16A16Float) {
+    return true;
+  }
+  const auto& procs = GetProcTable();
+  const float ratio = GetExtendedRangeBrightnessRatio();
+  if (procs.ASurfaceTransaction_setBufferDataSpace) {
+    // Gamma-encoded extended sRGB preserves highlights above SDR white.
+    procs.ASurfaceTransaction_setBufferDataSpace(
+        transaction_.get().tx, control->GetHandle(), ADATASPACE_SCRGB);
+  }
+  if (procs.ASurfaceTransaction_setExtendedRangeBrightness) {
+    // API 34+ maps the buffer's range to the display's available headroom.
+    procs.ASurfaceTransaction_setExtendedRangeBrightness(
+        transaction_.get().tx, control->GetHandle(), ratio, ratio);
+  }
   return true;
 }
 

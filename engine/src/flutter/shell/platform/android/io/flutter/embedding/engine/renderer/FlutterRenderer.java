@@ -23,6 +23,7 @@ import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import io.flutter.Log;
 import io.flutter.embedding.engine.FlutterJNI;
@@ -150,6 +151,16 @@ public class FlutterRenderer implements TextureRegistry {
   }
 
   /**
+   * Declares the app's HDR/SDR headroom for the onscreen extended-range (F16) surface (API 34+).
+   * Apps rendering HDR content set this to the display headroom they are grading against so the
+   * compositor maps the surface's [1.0, ratio] range onto the panel's available headroom. Values
+   * &lt; 1.0 are clamped to 1.0 (SDR), the default.
+   */
+  public void setHdrHeadroom(double ratio) {
+    flutterJNI.setHdrHeadroom(ratio);
+  }
+
+  /**
    * Adds a listener that is invoked whenever this {@code FlutterRenderer} starts and stops painting
    * pixels to an Android {@code View} hierarchy.
    */
@@ -179,6 +190,37 @@ public class FlutterRenderer implements TextureRegistry {
    */
   public void removeIsDisplayingFlutterUiListener(@NonNull FlutterUiDisplayListener listener) {
     flutterJNI.removeIsDisplayingFlutterUiListener(listener);
+  }
+
+  /**
+   * Whether the surface this {@code FlutterRenderer} renders into stores extended-range (F16)
+   * color, so content brighter than SDR white reaches the display. {@code false} for an SDR
+   * surface, which clips such content: always on the OpenGL ES backend, and on Vulkan devices
+   * without an F16 swapchain. Also {@code false} before the first surface is created and after it
+   * is destroyed. Main thread only, like the listener methods below.
+   */
+  @UiThread
+  public boolean isSurfaceExtendedRange() {
+    return flutterJNI.isSurfaceExtendedRange();
+  }
+
+  /**
+   * Adds a listener that is told when the dynamic range of the surface this {@code FlutterRenderer}
+   * renders into changes. See {@link #isSurfaceExtendedRange()}.
+   */
+  @UiThread
+  public void addSurfaceDynamicRangeListener(@NonNull FlutterSurfaceDynamicRangeListener listener) {
+    flutterJNI.addSurfaceDynamicRangeListener(listener);
+  }
+
+  /**
+   * Removes a listener added via {@link
+   * #addSurfaceDynamicRangeListener(FlutterSurfaceDynamicRangeListener)}.
+   */
+  @UiThread
+  public void removeSurfaceDynamicRangeListener(
+      @NonNull FlutterSurfaceDynamicRangeListener listener) {
+    flutterJNI.removeSurfaceDynamicRangeListener(listener);
   }
 
   private void clearDeadListeners() {
@@ -1022,6 +1064,31 @@ public class FlutterRenderer implements TextureRegistry {
     private boolean ignoringFence = false;
     private Image image;
 
+    // A producer can push from a worker while the platform thread releases
+    // the texture and the raster thread acquires it. Protect both input paths
+    // and released with the same lock. Never call a listener under that lock.
+    @Nullable private TextureRegistry.HardwareBufferHandle pendingHardwareBuffer;
+    private boolean framePosted;
+
+    // Told when the engine is done with each pushed AHardwareBuffer. Called
+    // from producer threads (superseded pushes) and the raster thread
+    // (sampled buffers), hence volatile.
+    @Nullable
+    private volatile TextureRegistry.OnHardwareBufferReleasedListener
+        hardwareBufferReleasedListener;
+
+    // Coalesce worker pushes until the main looper can request a frame.
+    private final Runnable scheduleFrameRunnable =
+        () -> {
+          synchronized (this) {
+            framePosted = false;
+            if (pendingHardwareBuffer == null) {
+              return;
+            }
+          }
+          scheduleEngineFrame();
+        };
+
     ImageTextureRegistryEntry(long id) {
       this.id = id;
     }
@@ -1033,34 +1100,121 @@ public class FlutterRenderer implements TextureRegistry {
 
     @Override
     public void release() {
-      if (released) {
-        return;
-      }
-      released = true;
-      if (image != null) {
-        image.close();
+      Image toClose;
+      TextureRegistry.HardwareBufferHandle dropped;
+      synchronized (this) {
+        if (released) {
+          return;
+        }
+        released = true;
+        toClose = image;
         image = null;
+        dropped = pendingHardwareBuffer;
+        pendingHardwareBuffer = null;
       }
+      if (toClose != null) {
+        toClose.close();
+      }
+      releaseUnsampledHardwareBuffer(dropped);
       unregisterTexture(id);
     }
 
     @Override
     public void pushImage(Image image) {
-      if (released) {
-        return;
-      }
       Image toClose;
+      TextureRegistry.HardwareBufferHandle dropped;
       synchronized (this) {
         toClose = this.image;
+        if (released) {
+          toClose = image;
+          image = null;
+        }
         this.image = image;
+        dropped = pendingHardwareBuffer;
+        pendingHardwareBuffer = null;
       }
-      // Close the previously pushed buffer.
       if (toClose != null) {
         Log.e(TAG, "Dropping PlatformView Frame");
         toClose.close();
       }
+      releaseUnsampledHardwareBuffer(dropped);
       if (image != null) {
         scheduleEngineFrame();
+      }
+    }
+
+    @Override
+    @RequiresApi(API_LEVELS.API_26)
+    public void pushHardwareBuffer(
+        long ahbPtr,
+        int acquireFenceFd,
+        @TextureRegistry.ImageTextureEntry.ColorSpace int colorSpace) {
+      if (ahbPtr == 0) {
+        throw new IllegalArgumentException(
+            "pushHardwareBuffer: ahbPtr must be a non-zero AHardwareBuffer*");
+      }
+      Image toClose;
+      TextureRegistry.HardwareBufferHandle dropped;
+      boolean scheduleNow = false;
+      synchronized (this) {
+        TextureRegistry.HardwareBufferHandle incoming =
+            new TextureRegistry.HardwareBufferHandle(
+                ahbPtr, acquireFenceFd, colorSpace, hardwareBufferReleasedListener != null);
+        toClose = image;
+        image = null;
+        dropped = released ? incoming : pendingHardwareBuffer;
+        if (!released) {
+          pendingHardwareBuffer = incoming;
+          if (!framePosted) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+              scheduleNow = true;
+            } else {
+              framePosted = handler.post(scheduleFrameRunnable);
+            }
+          }
+        }
+      }
+      if (toClose != null) {
+        toClose.close();
+      }
+      releaseUnsampledHardwareBuffer(dropped);
+      if (scheduleNow) {
+        scheduleEngineFrame();
+      }
+    }
+
+    @Override
+    @RequiresApi(API_LEVELS.API_26)
+    public void setOnHardwareBufferReleasedListener(
+        @Nullable TextureRegistry.OnHardwareBufferReleasedListener listener) {
+      hardwareBufferReleasedListener = listener;
+    }
+
+    @Override
+    @RequiresApi(API_LEVELS.API_26)
+    public void onHardwareBufferReleased(long ahbPtr, int releaseFenceFd) {
+      TextureRegistry.OnHardwareBufferReleasedListener listener = hardwareBufferReleasedListener;
+      if (listener == null) {
+        TextureRegistry.ImageConsumer.super.onHardwareBufferReleased(ahbPtr, releaseFenceFd);
+        return;
+      }
+      try {
+        listener.onHardwareBufferReleased(ahbPtr, releaseFenceFd);
+      } catch (Throwable t) {
+        // The listener owns the fence even when it throws; don't let the
+        // failure reach the raster thread or the pushing producer.
+        Log.e(TAG, "OnHardwareBufferReleasedListener threw", t);
+      }
+    }
+
+    private void releaseUnsampledHardwareBuffer(
+        @Nullable TextureRegistry.HardwareBufferHandle handle) {
+      if (handle == null) {
+        return;
+      }
+      flutterJNI.releaseHardwareBuffer(handle.ahbPtr, handle.acquireFenceFd);
+      if (handle.wantsRelease) {
+        onHardwareBufferReleased(handle.ahbPtr, /* releaseFenceFd= */ -1);
       }
     }
 
@@ -1104,6 +1258,15 @@ public class FlutterRenderer implements TextureRegistry {
     }
 
     @Override
+    @Nullable
+    @RequiresApi(API_LEVELS.API_26)
+    public synchronized TextureRegistry.HardwareBufferHandle acquireLatestHardwareBuffer() {
+      TextureRegistry.HardwareBufferHandle result = pendingHardwareBuffer;
+      pendingHardwareBuffer = null;
+      return result;
+    }
+
+    @Override
     protected void finalize() throws Throwable {
       try {
         if (released) {
@@ -1113,6 +1276,12 @@ public class FlutterRenderer implements TextureRegistry {
           // Be sure to finalize any cached image.
           image.close();
           image = null;
+        }
+        // No listener calls from the finalizer thread.
+        if (pendingHardwareBuffer != null) {
+          flutterJNI.releaseHardwareBuffer(
+              pendingHardwareBuffer.ahbPtr, pendingHardwareBuffer.acquireFenceFd);
+          pendingHardwareBuffer = null;
         }
         released = true;
         handler.post(new TextureFinalizerRunnable(id, flutterJNI));

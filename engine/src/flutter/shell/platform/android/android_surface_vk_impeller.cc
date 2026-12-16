@@ -36,6 +36,7 @@ bool AndroidSurfaceVKImpeller::IsValid() const {
 
 void AndroidSurfaceVKImpeller::TeardownOnScreenContext() {
   surface_context_vk_->TeardownSwapchain();
+  native_window_ = nullptr;
 }
 
 std::unique_ptr<Surface> AndroidSurfaceVKImpeller::CreateGPUSurface(
@@ -107,6 +108,11 @@ bool AndroidSurfaceVKImpeller::SetNativeWindow(
   }
 
   return false;
+}
+
+bool AndroidSurfaceVKImpeller::IsExtendedRange() const {
+  return native_window_ && surface_context_vk_->GetSurfaceFormat() ==
+                               impeller::vk::Format::eR16G16B16A16Sfloat;
 }
 
 std::shared_ptr<impeller::Context>

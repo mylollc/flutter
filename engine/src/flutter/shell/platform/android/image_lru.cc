@@ -4,57 +4,47 @@
 
 #include "flutter/shell/platform/android/image_lru.h"
 
+#include <algorithm>
+#include <utility>
+
 namespace flutter {
 
 sk_sp<flutter::DlImage> ImageLRU::FindImage(
-    std::optional<HardwareBufferKey> key) {
+    std::optional<HardwareBufferKey> key,
+    int color_space) {
   if (!key.has_value()) {
     return nullptr;
   }
-  auto key_value = key.value();
-  for (size_t i = 0u; i < kImageReaderSwapchainSize; i++) {
-    if (images_[i].key == key_value) {
-      auto result = images_[i].value;
-      UpdateKey(result, key_value);
-      return result;
+  for (auto it = images_.begin(); it != images_.end(); ++it) {
+    if (it->key == *key && it->color_space == color_space) {
+      // Move to front without repeatedly retaining and releasing the images.
+      if (it != images_.begin()) {
+        Data hit = std::move(*it);
+        std::move_backward(images_.begin(), it, it + 1);
+        images_.front() = std::move(hit);
+      }
+      return images_.front().value;
     }
   }
   return nullptr;
 }
 
-void ImageLRU::UpdateKey(const sk_sp<flutter::DlImage>& image,
-                         HardwareBufferKey key) {
-  if (images_[0].key == key) {
-    return;
-  }
-  size_t i = 1u;
-  for (; i < kImageReaderSwapchainSize; i++) {
-    if (images_[i].key == key) {
-      break;
-    }
-  }
-  for (auto j = i; j > 0; j--) {
-    images_[j] = images_[j - 1];
-  }
-  images_[0] = Data{.key = key, .value = image};
-}
-
 HardwareBufferKey ImageLRU::AddImage(const sk_sp<flutter::DlImage>& image,
-                                     HardwareBufferKey key) {
-  HardwareBufferKey lru_key = images_[kImageReaderSwapchainSize - 1].key;
-  bool updated_image = false;
-  for (size_t i = 0u; i < kImageReaderSwapchainSize; i++) {
-    if (images_[i].key == lru_key) {
-      updated_image = true;
-      images_[i] = Data{.key = key, .value = image};
-      break;
-    }
+                                     HardwareBufferKey key,
+                                     int color_space) {
+  // Replace an old descriptor for this same buffer without evicting another
+  // image or asking the GL caller to erase its new EGL image for this key.
+  auto slot = std::find_if(images_.begin(), images_.end(),
+                           [key](const Data& data) { return data.key == key; });
+  HardwareBufferKey evicted = 0;
+  if (slot == images_.end()) {
+    slot = images_.end() - 1;
+    evicted = slot->key;
   }
-  if (!updated_image) {
-    images_[0] = Data{.key = key, .value = image};
-  }
-  UpdateKey(image, key);
-  return lru_key;
+  std::move_backward(images_.begin(), slot, slot + 1);
+  images_.front() =
+      Data{.key = key, .value = image, .color_space = color_space};
+  return evicted;
 }
 
 void ImageLRU::Clear() {

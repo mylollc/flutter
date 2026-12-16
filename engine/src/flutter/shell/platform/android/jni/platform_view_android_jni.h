@@ -15,6 +15,8 @@
 #include "flutter/shell/platform/android/surface/android_native_window.h"
 
 #if FML_OS_ANDROID
+#include <android/hardware_buffer.h>
+
 #include "flutter/fml/platform/android/scoped_java_ref.h"
 #endif
 
@@ -26,7 +28,37 @@ namespace flutter {
 using JavaLocalRef = fml::jni::ScopedJavaLocalRef<jobject>;
 #else
 using JavaLocalRef = std::nullptr_t;
+// Forward-declare the NDK opaque type on non-Android hosts so the
+// interface signatures below compile for host-side unit-test builds.
+// Members stay compile-only; nothing constructs an AHardwareBuffer off
+// Android.
+using AHardwareBuffer = struct AHardwareBuffer;
 #endif
+
+/// Plain-data handle for a raw `AHardwareBuffer` + its acquire fence,
+/// returned by
+/// [PlatformViewAndroidJNI::ImageProducerTextureEntryAcquireLatestHardwareBuffer].
+///
+/// Ownership contract: the engine transfers one AHB reference to the
+/// consumer on acquisition. The consumer must eventually release it via
+/// `AHardwareBuffer_release`. The `acquire_fence_fd` (when not -1) is
+/// transferred too: the consumer waits on it before sampling, then closes it.
+///
+/// Every acquired buffer must eventually be handed back to its producer
+/// through
+/// [PlatformViewAndroidJNI::ImageProducerTextureEntryOnHardwareBufferReleased],
+/// once the consumer has stopped sampling it.
+struct AcquiredHardwareBuffer {
+  AHardwareBuffer* buffer = nullptr;
+  int acquire_fence_fd = -1;
+  /// Whether the producer listens for this buffer's release. When false the
+  /// consumer skips release fences and the release callback for it.
+  bool wants_release = true;
+  /// Producer-declared color space (TextureRegistry.ImageTextureEntry's
+  /// COLOR_SPACE_* codes, matching impeller::ColorSpace; -1 == UNSPECIFIED,
+  /// meaning infer from the buffer's pixel format).
+  int color_space = -1;
+};
 
 //------------------------------------------------------------------------------
 /// Allows to call Java code running in the JVM from any thread. However, most
@@ -95,6 +127,16 @@ class PlatformViewAndroidJNI {
   virtual void FlutterViewOnFirstFrame() = 0;
 
   //----------------------------------------------------------------------------
+  /// @brief      Reports whether the surface Flutter renders into stores
+  ///             extended-range (F16) color. Called each time the onscreen
+  ///             surface is created or changes, and with false when it is
+  ///             destroyed.
+  ///
+  /// @note       Must be called from the platform thread.
+  ///
+  virtual void FlutterViewOnSurfaceDynamicRangeChanged(bool extended_range) = 0;
+
+  //----------------------------------------------------------------------------
   /// @brief      Indicates that a hot restart is about to happen.
   ///
   virtual void FlutterViewOnPreEngineRestart() = 0;
@@ -136,6 +178,36 @@ class PlatformViewAndroidJNI {
   ///
   virtual JavaLocalRef ImageProducerTextureEntryAcquireLatestImage(
       JavaLocalRef image_texture_entry) = 0;
+
+  //----------------------------------------------------------------------------
+  /// @brief      Acquire the latest raw `AHardwareBuffer` pushed via the
+  ///             direct-AHB path on `ImageTextureEntry`.
+  ///
+  ///             Returns an `AcquiredHardwareBuffer` with `buffer == nullptr`
+  ///             when no AHB is pending — the entry is either untouched, or
+  ///             operating on the legacy `Image`-based flow
+  ///             (`acquireLatestImage`). The returned AHB (when non-null) and
+  ///             fence fd (when not -1) are owned by the caller per the
+  ///             `AcquiredHardwareBuffer` contract.
+  ///
+  virtual AcquiredHardwareBuffer
+  ImageProducerTextureEntryAcquireLatestHardwareBuffer(
+      JavaLocalRef image_texture_entry) = 0;
+
+  //----------------------------------------------------------------------------
+  /// @brief      Tell the producer of `buffer` (a buffer returned by
+  ///             `ImageProducerTextureEntryAcquireLatestHardwareBuffer`) that
+  ///             the engine is done with it. Calls the Java
+  ///             `ImageConsumer.onHardwareBufferReleased`.
+  ///
+  ///             Takes ownership of `release_fence_fd`: a sync fence that
+  ///             signals once the GPU has finished every read of `buffer`, or
+  ///             -1 when it may be overwritten immediately.
+  ///
+  virtual void ImageProducerTextureEntryOnHardwareBufferReleased(
+      JavaLocalRef image_texture_entry,
+      AHardwareBuffer* buffer,
+      int release_fence_fd) = 0;
 
   //----------------------------------------------------------------------------
   /// @brief      Grab the HardwareBuffer from image.

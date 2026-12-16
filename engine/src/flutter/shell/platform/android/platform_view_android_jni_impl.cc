@@ -4,10 +4,12 @@
 
 #include "flutter/shell/platform/android/platform_view_android_jni_impl.h"
 
+#include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
 #include <android/native_window_jni.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <unistd.h>
 #include <memory>
 #include <utility>
 
@@ -21,6 +23,7 @@
 #include "flutter/fml/platform/android/jni_weak_ref.h"
 #include "flutter/fml/platform/android/scoped_java_ref.h"
 #include "flutter/impeller/toolkit/android/proc_table.h"
+#include "flutter/impeller/toolkit/android/surface_transaction.h"
 #include "flutter/lib/ui/plugins/callback_cache.h"
 #include "flutter/shell/platform/android/android_shell_holder.h"
 #include "flutter/shell/platform/android/apk_asset_provider.h"
@@ -98,6 +101,8 @@ static jfieldID g_jni_shell_holder_field = nullptr;
     updateCustomAccessibilityActions,                                         \
     "(Ljava/nio/ByteBuffer;[Ljava/lang/String;)V")                            \
   V(g_on_first_frame_method, onFirstFrame, "()V")                             \
+  V(g_on_surface_dynamic_range_changed_method, onSurfaceDynamicRangeChanged,  \
+    "(Z)V")                                                                   \
   V(g_on_engine_restart_method, onPreEngineRestart, "()V")                    \
   V(g_create_overlay_surface_method, createOverlaySurface,                    \
     "()Lio/flutter/embedding/engine/FlutterOverlaySurface;")                  \
@@ -135,6 +140,20 @@ static jmethodID g_get_transform_matrix_method = nullptr;
 static jmethodID g_detach_from_gl_context_method = nullptr;
 
 static jmethodID g_acquire_latest_image_method = nullptr;
+
+// New in direct-AHB path. `acquireLatestHardwareBuffer()` returns a
+// `TextureRegistry.HardwareBufferHandle` Java object (or null) which wraps a
+// native `AHardwareBuffer*` and an acquire fence fd.
+static jmethodID g_acquire_latest_hardware_buffer_method = nullptr;
+// `ImageConsumer.onHardwareBufferReleased(long, int)`: hands an acquired
+// buffer back to its producer with a release fence.
+static jmethodID g_on_hardware_buffer_released_method = nullptr;
+static fml::jni::ScopedJavaGlobalRef<jclass>* g_hardware_buffer_handle_class =
+    nullptr;
+static jfieldID g_hardware_buffer_handle_ahb_ptr_field = nullptr;
+static jfieldID g_hardware_buffer_handle_acquire_fence_fd_field = nullptr;
+static jfieldID g_hardware_buffer_handle_color_space_field = nullptr;
+static jfieldID g_hardware_buffer_handle_wants_release_field = nullptr;
 
 static jmethodID g_image_get_hardware_buffer_method = nullptr;
 
@@ -558,6 +577,13 @@ static jboolean GetIsSoftwareRendering(JNIEnv* env, jobject jcaller) {
   return FlutterMain::Get().GetSettings().enable_software_rendering;
 }
 
+// Declares the app's HDR/SDR headroom for the onscreen extended-range (F16)
+// surface; consumed by SurfaceTransaction::SetContents. Process-global (single
+// onscreen surface on Android), so it takes no shell-holder id.
+static void SetHdrHeadroom(JNIEnv* env, jobject jcaller, jdouble ratio) {
+  impeller::android::SetExtendedRangeBrightnessRatio(static_cast<float>(ratio));
+}
+
 static void RegisterTexture(JNIEnv* env,
                             jobject jcaller,
                             jlong shell_holder,
@@ -751,6 +777,40 @@ static void UpdateJavaAssetManager(JNIEnv* env,
       AssetResolver::AssetResolverType::kApkAssetProvider);
 }
 
+// Release an `AHardwareBuffer*` (previously pushed via
+// `ImageTextureEntry.pushHardwareBuffer`) and close the associated acquire
+// fence fd. Called from Java when a push is superseded, or the producer swaps
+// modes or releases the texture entry, while an AHB was still pending — the
+// engine's Java-side can't invoke the NDK release directly. Java tells the
+// producer about the release itself.
+//
+// Instance-method form (takes `jobject this`) rather than static so tests
+// can mock the `FlutterJNI` Java object to stub this call; `mockito-core`
+// without the inline mock maker can't stub static natives.
+static void ReleaseHardwareBuffer(JNIEnv* env,
+                                  jobject jcaller,
+                                  jlong ahbPtr,
+                                  jint acquireFenceFd) {
+  if (acquireFenceFd >= 0) {
+    // The producer's GPU may still be in flight on this fence. We're on
+    // the supersession path: the engine never sampled the AHB, so the
+    // race window is zero; closing the acquire fd is correct and the
+    // producer's write is effectively discarded.
+    ::close(acquireFenceFd);
+  }
+  if (ahbPtr == 0) {
+    return;
+  }
+  const auto& release =
+      impeller::android::GetProcTable().AHardwareBuffer_release;
+  if (!release) {
+    FML_LOG(WARNING) << "AHardwareBuffer_release unavailable "
+                        "- dropped AHB will leak (pre-API-26 device)";
+    return;
+  }
+  release(reinterpret_cast<AHardwareBuffer*>(ahbPtr));
+}
+
 bool RegisterApi(JNIEnv* env) {
   static const JNINativeMethod flutter_jni_methods[] = {
       // Start of methods from FlutterJNI
@@ -868,6 +928,11 @@ bool RegisterApi(JNIEnv* env) {
           .fnPtr = reinterpret_cast<void*>(&GetIsSoftwareRendering),
       },
       {
+          .name = "nativeSetHdrHeadroom",
+          .signature = "(D)V",
+          .fnPtr = reinterpret_cast<void*>(&SetHdrHeadroom),
+      },
+      {
           .name = "nativeRegisterTexture",
           .signature = "(JJLjava/lang/ref/"
                        "WeakReference;)V",
@@ -955,6 +1020,11 @@ bool RegisterApi(JNIEnv* env) {
           .name = "nativeIsSurfaceControlEnabled",
           .signature = "(J)Z",
           .fnPtr = reinterpret_cast<void*>(&IsSurfaceControlEnabled),
+      },
+      {
+          .name = "nativeReleaseHardwareBuffer",
+          .signature = "(JI)V",
+          .fnPtr = reinterpret_cast<void*>(&ReleaseHardwareBuffer),
       }};
 
   if (env->RegisterNatives(g_flutter_jni_class->obj(), flutter_jni_methods,
@@ -1209,6 +1279,65 @@ bool PlatformViewAndroid::Register(JNIEnv* env) {
   if (g_acquire_latest_image_method == nullptr) {
     FML_LOG(ERROR) << "Could not locate acquireLatestImage on "
                       "TextureRegistry.ImageConsumer class";
+    return false;
+  }
+
+  // `acquireLatestHardwareBuffer` is a default interface method added to
+  // `ImageConsumer` for the direct-AHB flow. Consumers that don't use the
+  // direct-AHB path (most of them) inherit the default `return null;`. Look
+  // up and fail loud if missing — signals a stale runtime vs. engine mismatch.
+  g_acquire_latest_hardware_buffer_method = env->GetMethodID(
+      g_image_consumer_texture_registry_interface->obj(),
+      "acquireLatestHardwareBuffer",
+      "()Lio/flutter/view/TextureRegistry$HardwareBufferHandle;");
+  if (g_acquire_latest_hardware_buffer_method == nullptr) {
+    FML_LOG(ERROR) << "Could not locate acquireLatestHardwareBuffer on "
+                      "TextureRegistry.ImageConsumer class";
+    return false;
+  }
+
+  g_on_hardware_buffer_released_method =
+      env->GetMethodID(g_image_consumer_texture_registry_interface->obj(),
+                       "onHardwareBufferReleased", "(JI)V");
+  if (g_on_hardware_buffer_released_method == nullptr) {
+    FML_LOG(ERROR) << "Could not locate onHardwareBufferReleased on "
+                      "TextureRegistry.ImageConsumer class";
+    return false;
+  }
+
+  g_hardware_buffer_handle_class = new fml::jni::ScopedJavaGlobalRef<jclass>(
+      env,
+      env->FindClass("io/flutter/view/TextureRegistry$HardwareBufferHandle"));
+  if (g_hardware_buffer_handle_class->is_null()) {
+    FML_LOG(ERROR)
+        << "Could not locate TextureRegistry.HardwareBufferHandle class";
+    return false;
+  }
+  g_hardware_buffer_handle_ahb_ptr_field =
+      env->GetFieldID(g_hardware_buffer_handle_class->obj(), "ahbPtr", "J");
+  if (g_hardware_buffer_handle_ahb_ptr_field == nullptr) {
+    FML_LOG(ERROR) << "Could not locate HardwareBufferHandle.ahbPtr field";
+    return false;
+  }
+  g_hardware_buffer_handle_acquire_fence_fd_field = env->GetFieldID(
+      g_hardware_buffer_handle_class->obj(), "acquireFenceFd", "I");
+  if (g_hardware_buffer_handle_acquire_fence_fd_field == nullptr) {
+    FML_LOG(ERROR)
+        << "Could not locate HardwareBufferHandle.acquireFenceFd field";
+    return false;
+  }
+  g_hardware_buffer_handle_color_space_field =
+      env->GetFieldID(g_hardware_buffer_handle_class->obj(), "colorSpace", "I");
+  if (g_hardware_buffer_handle_color_space_field == nullptr) {
+    FML_LOG(ERROR) << "Could not locate HardwareBufferHandle.colorSpace field";
+    return false;
+  }
+
+  g_hardware_buffer_handle_wants_release_field = env->GetFieldID(
+      g_hardware_buffer_handle_class->obj(), "wantsRelease", "Z");
+  if (g_hardware_buffer_handle_wants_release_field == nullptr) {
+    FML_LOG(ERROR)
+        << "Could not locate HardwareBufferHandle.wantsRelease field";
     return false;
   }
 
@@ -1532,6 +1661,22 @@ void PlatformViewAndroidJNIImpl::FlutterViewUpdateCustomAccessibilityActions(
   FML_CHECK(fml::jni::CheckException(env));
 }
 
+void PlatformViewAndroidJNIImpl::FlutterViewOnSurfaceDynamicRangeChanged(
+    bool extended_range) {
+  JNIEnv* env = fml::jni::AttachCurrentThread();
+
+  auto java_object = java_object_.get(env);
+  if (java_object.is_null()) {
+    return;
+  }
+
+  env->CallVoidMethod(java_object.obj(),
+                      g_on_surface_dynamic_range_changed_method,
+                      static_cast<jboolean>(extended_range));
+
+  FML_CHECK(fml::jni::CheckException(env));
+}
+
 void PlatformViewAndroidJNIImpl::FlutterViewOnFirstFrame() {
   JNIEnv* env = fml::jni::AttachCurrentThread();
 
@@ -1707,6 +1852,82 @@ PlatformViewAndroidJNIImpl::ImageProducerTextureEntryAcquireLatestImage(
   }
   // Return null.
   return JavaLocalRef();
+}
+
+AcquiredHardwareBuffer PlatformViewAndroidJNIImpl::
+    ImageProducerTextureEntryAcquireLatestHardwareBuffer(
+        JavaLocalRef image_producer_texture_entry) {
+  JNIEnv* env = fml::jni::AttachCurrentThread();
+
+  if (image_producer_texture_entry.is_null()) {
+    return AcquiredHardwareBuffer{};
+  }
+
+  fml::jni::ScopedJavaLocalRef<jobject> image_producer_texture_entry_local_ref(
+      env, env->CallObjectMethod(image_producer_texture_entry.obj(),
+                                 g_java_weak_reference_get_method));
+  if (image_producer_texture_entry_local_ref.is_null()) {
+    return AcquiredHardwareBuffer{};
+  }
+
+  fml::jni::ScopedJavaLocalRef<jobject> handle(
+      env, env->CallObjectMethod(image_producer_texture_entry_local_ref.obj(),
+                                 g_acquire_latest_hardware_buffer_method));
+  // `CheckException` returns `true` when no exception was pending — the
+  // common case. When it returns `false` it has already cleared + logged
+  // the exception, so we just need to skip the unpack. Either way, a
+  // null `handle` (no pending AHB, or exception scenario) lands on the
+  // empty-handle return below.
+  if (!fml::jni::CheckException(env) || handle.is_null()) {
+    return AcquiredHardwareBuffer{};
+  }
+
+  AcquiredHardwareBuffer out;
+  jlong ahb_as_long =
+      env->GetLongField(handle.obj(), g_hardware_buffer_handle_ahb_ptr_field);
+  out.acquire_fence_fd = env->GetIntField(
+      handle.obj(), g_hardware_buffer_handle_acquire_fence_fd_field);
+  out.color_space = env->GetIntField(
+      handle.obj(), g_hardware_buffer_handle_color_space_field);
+  out.wants_release = env->GetBooleanField(
+      handle.obj(), g_hardware_buffer_handle_wants_release_field);
+  // The Java side guarantees ahbPtr is non-zero when HardwareBufferHandle is
+  // non-null (IllegalArgumentException otherwise), so any zero seen here is a
+  // contract break — treat as no-op rather than crashing.
+  if (ahb_as_long == 0) {
+    FML_LOG(WARNING)
+        << "HardwareBufferHandle returned with ahbPtr==0; treating as empty";
+    return AcquiredHardwareBuffer{};
+  }
+  out.buffer = reinterpret_cast<AHardwareBuffer*>(ahb_as_long);
+  return out;
+}
+
+void PlatformViewAndroidJNIImpl::
+    ImageProducerTextureEntryOnHardwareBufferReleased(
+        JavaLocalRef image_producer_texture_entry,
+        AHardwareBuffer* buffer,
+        int release_fence_fd) {
+  JNIEnv* env = fml::jni::AttachCurrentThread();
+
+  fml::jni::ScopedJavaLocalRef<jobject> entry;
+  if (!image_producer_texture_entry.is_null()) {
+    entry = fml::jni::ScopedJavaLocalRef<jobject>(
+        env, env->CallObjectMethod(image_producer_texture_entry.obj(),
+                                   g_java_weak_reference_get_method));
+  }
+  if (entry.is_null()) {
+    // The entry was collected, so nobody is left to reuse the buffer.
+    if (release_fence_fd >= 0) {
+      ::close(release_fence_fd);
+    }
+    return;
+  }
+  // The Java side owns the fence from here, even if it throws.
+  env->CallVoidMethod(entry.obj(), g_on_hardware_buffer_released_method,
+                      static_cast<jlong>(reinterpret_cast<intptr_t>(buffer)),
+                      static_cast<jint>(release_fence_fd));
+  fml::jni::CheckException(env);
 }
 
 JavaLocalRef PlatformViewAndroidJNIImpl::ImageGetHardwareBuffer(

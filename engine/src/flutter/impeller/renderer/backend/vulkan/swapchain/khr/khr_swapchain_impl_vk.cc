@@ -75,6 +75,17 @@ static bool ContainsFormat(const std::vector<vk::SurfaceFormatKHR>& formats,
 static std::optional<vk::SurfaceFormatKHR> ChooseSurfaceFormat(
     const std::vector<vk::SurfaceFormatKHR>& formats,
     PixelFormat preference) {
+#if defined(FML_OS_ANDROID)
+  // Prefer F16 + ExtendedSRGB for HDR/EDR headroom (values >1.0 preserved).
+  // VK_EXT_swapchain_colorspace provides eExtendedSrgbNonlinearEXT.
+  const auto f16_hdr =
+      vk::SurfaceFormatKHR{vk::Format::eR16G16B16A16Sfloat,
+                           vk::ColorSpaceKHR::eExtendedSrgbNonlinearEXT};
+  if (ContainsFormat(formats, f16_hdr)) {
+    return f16_hdr;
+  }
+#endif
+
   const auto colorspace = vk::ColorSpaceKHR::eSrgbNonlinear;
   const auto vk_preference =
       vk::SurfaceFormatKHR{ToVKImageFormat(preference), colorspace};

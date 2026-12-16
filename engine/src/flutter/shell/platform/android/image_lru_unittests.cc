@@ -5,12 +5,21 @@
 #include "flutter/display_list/image/dl_image_skia.h"
 #include "flutter/shell/platform/android/image_lru.h"
 #include "gtest/gtest.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkImage.h"
 
 namespace flutter {
 namespace testing {
 
+static sk_sp<DlImage> MakeImage() {
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(1, 1);
+  bitmap.eraseColor(SK_ColorBLACK);
+  return DlImageSkia::Make(SkImages::RasterFromBitmap(bitmap));
+}
+
 TEST(ImageLRU, CanStoreSingleImage) {
-  auto image = DlImageSkia::Make(nullptr);
+  auto image = MakeImage();
   ImageLRU image_lru;
 
   EXPECT_EQ(image_lru.FindImage(1), nullptr);
@@ -20,8 +29,22 @@ TEST(ImageLRU, CanStoreSingleImage) {
   EXPECT_EQ(image_lru.FindImage(1), image);
 }
 
+TEST(ImageLRU, ReplacingColorSpaceInvalidatesPreviousDescriptor) {
+  ImageLRU image_lru;
+  auto image = MakeImage();
+  auto replacement = MakeImage();
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(replacement);
+  image_lru.AddImage(image, 1, 2);
+  EXPECT_EQ(image_lru.FindImage(1, 0), nullptr);
+  EXPECT_EQ(image_lru.FindImage(1, 2), image);
+  EXPECT_EQ(image_lru.AddImage(replacement, 1, 0), 0u);
+  EXPECT_EQ(image_lru.FindImage(1, 2), nullptr);
+  EXPECT_EQ(image_lru.FindImage(1, 0), replacement);
+}
+
 TEST(ImageLRU, EvictsLRU) {
-  auto image = DlImageSkia::Make(nullptr);
+  auto image = MakeImage();
   ImageLRU image_lru;
 
   // Fill up the cache, nothing is removed
@@ -39,7 +62,7 @@ TEST(ImageLRU, EvictsLRU) {
 }
 
 TEST(ImageLRU, CanClear) {
-  auto image = DlImageSkia::Make(nullptr);
+  auto image = MakeImage();
   ImageLRU image_lru;
 
   // Fill up the cache, nothing is removed

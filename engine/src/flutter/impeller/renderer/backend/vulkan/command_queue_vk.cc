@@ -23,6 +23,14 @@ CommandQueueVK::~CommandQueueVK() = default;
 fml::Status CommandQueueVK::Submit(
     const std::vector<std::shared_ptr<CommandBuffer>>& buffers,
     const CompletionCallback& completion_callback) {
+  return SubmitWithSemaphores(buffers, nullptr, nullptr, completion_callback);
+}
+
+fml::Status CommandQueueVK::SubmitWithSemaphores(
+    const std::vector<std::shared_ptr<CommandBuffer>>& buffers,
+    const SharedHandleVK<vk::Semaphore>& wait,
+    const SharedHandleVK<vk::Semaphore>& signal,
+    const CompletionCallback& completion_callback) {
   if (buffers.empty()) {
     return fml::Status(fml::StatusCode::kInvalidArgument,
                        "No command buffers provided.");
@@ -48,6 +56,13 @@ fml::Status CommandQueueVK::Submit(
     tracked_objects.push_back(std::move(command_buffer.tracked_objects_));
   }
 
+  if (wait) {
+    tracked_objects.front()->Track(wait);
+  }
+  if (signal) {
+    tracked_objects.front()->Track(signal);
+  }
+
   auto context = context_.lock();
   if (!context) {
     VALIDATION_LOG << "Device lost.";
@@ -60,9 +75,21 @@ fml::Status CommandQueueVK::Submit(
   }
 
   // This will be called immediately by FenceWaiterVK::AddFence.
-  auto submit_callback = [&context, &vk_buffers](vk::Fence submit_fence) {
+  auto submit_callback = [&context, &vk_buffers, &wait,
+                          &signal](vk::Fence submit_fence) {
     vk::SubmitInfo submit_info;
     submit_info.setCommandBuffers(vk_buffers);
+    // An acquire barrier transfers queue-family ownership. Without
+    // synchronization2 its first synchronization scope is ALL_COMMANDS.
+    const vk::PipelineStageFlags wait_stage =
+        vk::PipelineStageFlagBits::eAllCommands;
+    if (wait) {
+      submit_info.setWaitSemaphores(wait->Get());
+      submit_info.setWaitDstStageMask(wait_stage);
+    }
+    if (signal) {
+      submit_info.setSignalSemaphores(signal->Get());
+    }
     auto status =
         context->GetGraphicsQueue()->Submit(submit_info, submit_fence);
     if (status != vk::Result::eSuccess) {

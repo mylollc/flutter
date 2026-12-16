@@ -27,26 +27,27 @@ class ImageLRU {
 
   ~ImageLRU() = default;
 
-  /// @brief Retrieve the image associated with the given [key], or nullptr.
-  sk_sp<flutter::DlImage> FindImage(std::optional<HardwareBufferKey> key);
+  /// A buffer may be reused with a different producer-declared color space.
+  /// Only reuse the imported texture if its immutable descriptor still matches.
+  sk_sp<flutter::DlImage> FindImage(std::optional<HardwareBufferKey> key,
+                                    int color_space = -1);
 
   /// @brief Add a new image to the cache with a key, returning the key of the
   ///        LRU entry that was removed.
   ///
   /// The value may be `0`, in which case nothing was removed.
   HardwareBufferKey AddImage(const sk_sp<flutter::DlImage>& image,
-                             HardwareBufferKey key);
+                             HardwareBufferKey key,
+                             int color_space = -1);
 
   /// @brief Remove all entires from the image cache.
   void Clear();
 
  private:
-  /// @brief Marks [key] as the most recently used.
-  void UpdateKey(const sk_sp<flutter::DlImage>& image, HardwareBufferKey key);
-
   struct Data {
     HardwareBufferKey key = 0u;
     sk_sp<flutter::DlImage> value;
+    int color_space = -1;
   };
 
   std::array<Data, kImageReaderSwapchainSize> images_;

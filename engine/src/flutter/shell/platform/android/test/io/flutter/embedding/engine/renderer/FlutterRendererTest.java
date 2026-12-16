@@ -16,6 +16,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyFloat;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -1131,5 +1132,370 @@ public class FlutterRendererTest {
     when(image.getFence()).thenReturn(fence);
     producer.waitOnFence(image);
     verify(fence, times(1)).close();
+  }
+
+  // ---- ImageTextureEntry direct-AHardwareBuffer path --------------------------
+  // Java stores opaque pointers. No native buffers are allocated here.
+  private static final long FAKE_AHB_PTR = 0xCAFEBABE_00000001L;
+  private static final long FAKE_AHB_PTR_2 = 0xCAFEBABE_00000002L;
+
+  @Test
+  public void ImageTextureEntryHardwareBufferReturnsNullBeforeAnyPush() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+    assertNull(consumer.acquireLatestHardwareBuffer());
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryCoalescesWorkerFramesAndReleasesSupersededBuffers()
+      throws InterruptedException {
+    TextureRegistry.ImageTextureEntry entry =
+        engineRule.getFlutterEngine().getRenderer().createImageTexture();
+    Thread worker =
+        new Thread(
+            () -> {
+              entry.pushHardwareBuffer(FAKE_AHB_PTR, 42);
+              entry.pushHardwareBuffer(FAKE_AHB_PTR_2, 43);
+            });
+    worker.start();
+    worker.join();
+    shadowMainLooper().idle();
+
+    verify(fakeFlutterJNI).scheduleFrame();
+    verify(fakeFlutterJNI).releaseHardwareBuffer(FAKE_AHB_PTR, 42);
+    entry.release();
+    verify(fakeFlutterJNI).releaseHardwareBuffer(FAKE_AHB_PTR_2, 43);
+    assertNull(((TextureRegistry.ImageConsumer) entry).acquireLatestHardwareBuffer());
+  }
+
+  @Test
+  public void ImageTextureEntryHardwareBufferRoundTripsPointerAndFence() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, /* acquireFenceFd= */ 42);
+
+    TextureRegistry.HardwareBufferHandle handle = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(handle);
+    assertEquals(FAKE_AHB_PTR, handle.ahbPtr);
+    assertEquals(42, handle.acquireFenceFd);
+
+    // Single-shot: a second acquire drains to null.
+    assertNull(consumer.acquireLatestHardwareBuffer());
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryHardwareBufferMinusOneFenceMeansNoFence() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, /* acquireFenceFd= */ -1);
+
+    TextureRegistry.HardwareBufferHandle handle = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(handle);
+    assertEquals(-1, handle.acquireFenceFd);
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryHardwareBufferLatestPushWins() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 7);
+    entry.pushHardwareBuffer(FAKE_AHB_PTR_2, 8);
+
+    TextureRegistry.HardwareBufferHandle handle = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(handle);
+    assertEquals(FAKE_AHB_PTR_2, handle.ahbPtr);
+    assertEquals(8, handle.acquireFenceFd);
+
+    // The superseded AHB + fence fd went through the native release path.
+    verify(fakeFlutterJNI).releaseHardwareBuffer(FAKE_AHB_PTR, 7);
+
+    entry.release();
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void ImageTextureEntryHardwareBufferRejectsZeroPointer() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    try {
+      entry.pushHardwareBuffer(0L, /* acquireFenceFd= */ -1);
+    } finally {
+      entry.release();
+    }
+  }
+
+  @Test
+  public void ImageTextureEntryHardwareBufferReleaseClearsPendingState() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 9);
+    entry.release();
+
+    // Post-release: pushes are no-ops, acquire returns null.
+    // (The documented contract of ImageTextureEntry treats post-release as
+    // silently inert — we mirror that for the AHardwareBuffer path.)
+    assertNull(consumer.acquireLatestHardwareBuffer());
+
+    // Native release was invoked on the pending AHB.
+    verify(fakeFlutterJNI).releaseHardwareBuffer(FAKE_AHB_PTR, 9);
+  }
+
+  @Test
+  public void ImageTextureEntryPushHardwareBufferClearsPendingImage() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    // Swap an Image-mode entry into AHardwareBuffer mode. The Image side
+    // must be closed (engine can't retain an Image once the producer moved
+    // to the direct path) and the AHardwareBuffer side must now be active.
+    Image fakeImage = mock(Image.class);
+    entry.pushImage(fakeImage);
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, -1);
+
+    // AHardwareBuffer path active.
+    TextureRegistry.HardwareBufferHandle handle = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(handle);
+    assertEquals(FAKE_AHB_PTR, handle.ahbPtr);
+    // The dropped Image was closed. (Verifies the Image was actively
+    // evicted, not merely ignored — covers the resource-leak case.)
+    verify(fakeImage).close();
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryPushImageClearsPendingHardwareBuffer() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    // Swap an AHardwareBuffer-mode entry into Image mode. The
+    // AHardwareBuffer side must be cleared. (We can't easily acquire the
+    // Image side here without stubbing SyncFence — mockito-core can't
+    // mock final Android API classes — so we verify the swap via the
+    // AHardwareBuffer side only.)
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 5);
+    Image fakeImage = mock(Image.class);
+    entry.pushImage(fakeImage);
+
+    assertNull(consumer.acquireLatestHardwareBuffer());
+
+    // The dropped AHB went through native release.
+    verify(fakeFlutterJNI).releaseHardwareBuffer(FAKE_AHB_PTR, 5);
+
+    entry.release();
+  }
+
+  // ---- Color space + release listener ----------------------------------------
+  // A producer that reuses a pool of AHardwareBuffers learns through the
+  // release listener when it may overwrite each one. Pushes the engine never
+  // sampled are released from Java with no fence; sampled ones are released by
+  // native code through ImageConsumer.onHardwareBufferReleased with a GPU fence.
+
+  private static final int FAKE_RELEASE_FENCE_FD = 321;
+
+  @Test
+  public void ImageTextureEntryHardwareBufferRoundTripsColorSpace() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    entry.pushHardwareBuffer(
+        FAKE_AHB_PTR,
+        /* acquireFenceFd= */ 42,
+        TextureRegistry.ImageTextureEntry.COLOR_SPACE_LINEAR_DISPLAY_P3);
+
+    TextureRegistry.HardwareBufferHandle handle = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(handle);
+    assertEquals(FAKE_AHB_PTR, handle.ahbPtr);
+    assertEquals(42, handle.acquireFenceFd);
+    assertEquals(
+        TextureRegistry.ImageTextureEntry.COLOR_SPACE_LINEAR_DISPLAY_P3, handle.colorSpace);
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryHardwareBufferTwoArgPushLeavesColorSpaceUnspecified() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, /* acquireFenceFd= */ -1);
+
+    TextureRegistry.HardwareBufferHandle handle = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(handle);
+    assertEquals(TextureRegistry.ImageTextureEntry.COLOR_SPACE_UNSPECIFIED, handle.colorSpace);
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntrySupersededPushIsReleasedWithoutFence() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.OnHardwareBufferReleasedListener listener =
+        mock(TextureRegistry.OnHardwareBufferReleasedListener.class);
+    entry.setOnHardwareBufferReleasedListener(listener);
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 7);
+    entry.pushHardwareBuffer(FAKE_AHB_PTR_2, 8);
+
+    // The superseded buffer was never sampled: free at once, no fence.
+    verify(listener).onHardwareBufferReleased(FAKE_AHB_PTR, -1);
+    // The pending one is not released until the engine is done with it.
+    verify(listener, never()).onHardwareBufferReleased(eq(FAKE_AHB_PTR_2), anyInt());
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryPushImageReleasesPendingHardwareBuffer() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.OnHardwareBufferReleasedListener listener =
+        mock(TextureRegistry.OnHardwareBufferReleasedListener.class);
+    entry.setOnHardwareBufferReleasedListener(listener);
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 5);
+    Image fakeImage = mock(Image.class);
+    entry.pushImage(fakeImage);
+
+    verify(listener).onHardwareBufferReleased(FAKE_AHB_PTR, -1);
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryReleaseReleasesPendingHardwareBuffer() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.OnHardwareBufferReleasedListener listener =
+        mock(TextureRegistry.OnHardwareBufferReleasedListener.class);
+    entry.setOnHardwareBufferReleasedListener(listener);
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 9);
+    entry.release();
+
+    verify(fakeFlutterJNI).releaseHardwareBuffer(FAKE_AHB_PTR, 9);
+    verify(listener).onHardwareBufferReleased(FAKE_AHB_PTR, -1);
+  }
+
+  @Test
+  public void ImageTextureEntryPushHardwareBufferAfterReleaseStillReleasesIt() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.OnHardwareBufferReleasedListener listener =
+        mock(TextureRegistry.OnHardwareBufferReleasedListener.class);
+    entry.setOnHardwareBufferReleasedListener(listener);
+    entry.release();
+
+    // The producer races the entry destruction: it has already transferred
+    // the AHB reference, so the AHB must still be released (otherwise it
+    // leaks) and the producer told it is free (otherwise it waits forever).
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 11);
+
+    verify(fakeFlutterJNI).releaseHardwareBuffer(FAKE_AHB_PTR, 11);
+    verify(listener).onHardwareBufferReleased(FAKE_AHB_PTR, -1);
+  }
+
+  @Test
+  public void ImageTextureEntryForwardsSampledBufferReleaseFenceToListener() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+    TextureRegistry.OnHardwareBufferReleasedListener listener =
+        mock(TextureRegistry.OnHardwareBufferReleasedListener.class);
+    entry.setOnHardwareBufferReleasedListener(listener);
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, -1);
+    assertNotNull(consumer.acquireLatestHardwareBuffer());
+    // Native code hands the sampled buffer back with its release fence.
+    consumer.onHardwareBufferReleased(FAKE_AHB_PTR, FAKE_RELEASE_FENCE_FD);
+
+    // The listener owns the fence from here.
+    verify(listener).onHardwareBufferReleased(FAKE_AHB_PTR, FAKE_RELEASE_FENCE_FD);
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryStopsNotifyingARemovedListener() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.OnHardwareBufferReleasedListener listener =
+        mock(TextureRegistry.OnHardwareBufferReleasedListener.class);
+    entry.setOnHardwareBufferReleasedListener(listener);
+    entry.setOnHardwareBufferReleasedListener(null);
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 7);
+    entry.pushHardwareBuffer(FAKE_AHB_PTR_2, 8);
+
+    verify(listener, never()).onHardwareBufferReleased(anyLong(), anyInt());
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryHandleWantsReleaseOnlyWithAListener() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, -1);
+    TextureRegistry.HardwareBufferHandle withoutListener = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(withoutListener);
+    assertFalse(withoutListener.wantsRelease);
+
+    entry.setOnHardwareBufferReleasedListener(
+        mock(TextureRegistry.OnHardwareBufferReleasedListener.class));
+    entry.pushHardwareBuffer(FAKE_AHB_PTR_2, -1);
+    TextureRegistry.HardwareBufferHandle withListener = consumer.acquireLatestHardwareBuffer();
+    assertNotNull(withListener);
+    assertTrue(withListener.wantsRelease);
+
+    entry.release();
+  }
+
+  @Test
+  public void ImageTextureEntryContainsAThrowingListener() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.ImageTextureEntry entry = flutterRenderer.createImageTexture();
+    TextureRegistry.ImageConsumer consumer = (TextureRegistry.ImageConsumer) entry;
+    entry.setOnHardwareBufferReleasedListener(
+        (ahbPtr, releaseFenceFd) -> {
+          throw new IllegalStateException("listener failure");
+        });
+
+    // Neither the pushing producer nor the raster thread sees the exception.
+    entry.pushHardwareBuffer(FAKE_AHB_PTR, 7);
+    entry.pushHardwareBuffer(FAKE_AHB_PTR_2, 8);
+    consumer.onHardwareBufferReleased(FAKE_AHB_PTR_2, -1);
+
+    entry.release();
+  }
+
+  @Test
+  public void FlutterRendererReportsSurfaceDynamicRangeFromFlutterJNI() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    when(fakeFlutterJNI.isSurfaceExtendedRange()).thenReturn(true);
+
+    assertTrue(flutterRenderer.isSurfaceExtendedRange());
   }
 }
