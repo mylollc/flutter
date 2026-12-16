@@ -4,8 +4,6 @@
 
 #include "flutter/fml/logging.h"
 
-#include <algorithm>
-
 #include "flutter/shell/platform/windows/direct_manipulation.h"
 #include "flutter/shell/platform/windows/flutter_window.h"
 #include "flutter/shell/platform/windows/wchar_util.h"
@@ -66,61 +64,62 @@ HRESULT DirectManipulationEventHandler::OnViewportStatusChanged(
     IDirectManipulationViewport* viewport,
     DIRECTMANIPULATION_STATUS current,
     DIRECTMANIPULATION_STATUS previous) {
+  // Destroy detaches the owner before disabling the viewport.
+  if (!owner_) {
+    return S_OK;
+  }
   if (during_synthesized_reset_) {
     during_synthesized_reset_ = current != DIRECTMANIPULATION_READY;
     return S_OK;
   }
-  during_inertia_ = current == DIRECTMANIPULATION_INERTIA;
-  if (current == DIRECTMANIPULATION_RUNNING) {
-    IDirectManipulationContent* content;
-    HRESULT hr = viewport->GetPrimaryContent(IID_PPV_ARGS(&content));
-    if (SUCCEEDED(hr)) {
-      float transform[6];
-      hr = content->GetContentTransform(transform, ARRAYSIZE(transform));
-      if (SUCCEEDED(hr)) {
-        initial_gesture_data_ = ConvertToGestureData(transform);
-      } else {
-        FML_LOG(ERROR) << "GetContentTransform failed";
-      }
-    } else {
-      FML_LOG(ERROR) << "GetPrimaryContent failed";
-    }
-    if (owner_->binding_handler_delegate) {
-      owner_->binding_handler_delegate->OnPointerPanZoomStart(GetDeviceId());
-    }
-  } else if (previous == DIRECTMANIPULATION_RUNNING) {
-    // Reset deltas to ensure only inertia values will be compared later.
-    last_pan_delta_x_ = 0.0;
-    last_pan_delta_y_ = 0.0;
+  // DirectManipulation can supply too few samples for Flutter to infer
+  // velocity on a short swipe. Keep forwarding updates through OS inertia,
+  // ending the gesture on completion, interruption or a new touch.
+  // See https://github.com/flutter/flutter/issues/126649.
+  if (current == DIRECTMANIPULATION_INERTIA && gesture_active_) {
+    return S_OK;
+  }
+  if (gesture_active_) {
+    gesture_active_ = false;
     if (owner_->binding_handler_delegate) {
       owner_->binding_handler_delegate->OnPointerPanZoomEnd(GetDeviceId());
     }
-  } else if (previous == DIRECTMANIPULATION_INERTIA) {
-    if (owner_->binding_handler_delegate &&
-        (std::max)(std::abs(last_pan_delta_x_), std::abs(last_pan_delta_y_)) >
-            0.01) {
-      owner_->binding_handler_delegate->OnScrollInertiaCancel(GetDeviceId());
+    if (current == DIRECTMANIPULATION_READY) {
+      RECT rect;
+      if (FAILED(viewport->GetViewportRect(&rect))) {
+        FML_LOG(ERROR) << "Failed to get the current viewport rect";
+        return E_FAIL;
+      }
+      // Ignore events generated while resetting the content transform.
+      during_synthesized_reset_ = true;
+      const HRESULT reset = viewport->ZoomToRect(
+          rect.left, rect.top, rect.right, rect.bottom, false);
+      if (reset != S_OK) {
+        // A no-op reset won't generate a matching READY notification.
+        during_synthesized_reset_ = false;
+      }
+      if (FAILED(reset)) {
+        FML_LOG(ERROR) << "Failed to reset the gesture using ZoomToRect";
+        return reset;
+      }
     }
-    // Need to reset the content transform to its original position
-    // so that we are ready for the next gesture.
-    // Use during_synthesized_reset_ flag to prevent sending reset also to the
-    // framework.
-    during_synthesized_reset_ = true;
-    last_pan_x_ = 0.0;
-    last_pan_y_ = 0.0;
-    last_pan_delta_x_ = 0.0;
-    last_pan_delta_y_ = 0.0;
-    RECT rect;
-    HRESULT hr = viewport->GetViewportRect(&rect);
-    if (FAILED(hr)) {
-      FML_LOG(ERROR) << "Failed to get the current viewport rect";
+  }
+
+  if (current == DIRECTMANIPULATION_RUNNING) {
+    // A new touch during inertia starts from the current transform.
+    Microsoft::WRL::ComPtr<IDirectManipulationContent> content;
+    float transform[6];
+    if (FAILED(viewport->GetPrimaryContent(IID_PPV_ARGS(&content))) ||
+        !content ||
+        FAILED(content->GetContentTransform(transform, ARRAYSIZE(transform))) ||
+        transform[0] <= 0.0f) {
+      FML_LOG(ERROR) << "Could not read the initial gesture transform";
       return E_FAIL;
     }
-    hr = viewport->ZoomToRect(rect.left, rect.top, rect.right, rect.bottom,
-                              false);
-    if (FAILED(hr)) {
-      FML_LOG(ERROR) << "Failed to reset the gesture using ZoomToRect";
-      return E_FAIL;
+    initial_gesture_data_ = ConvertToGestureData(transform);
+    if (owner_->binding_handler_delegate) {
+      gesture_active_ = true;
+      owner_->binding_handler_delegate->OnPointerPanZoomStart(GetDeviceId());
     }
   }
   return S_OK;
@@ -134,26 +133,20 @@ HRESULT DirectManipulationEventHandler::OnViewportUpdated(
 HRESULT DirectManipulationEventHandler::OnContentUpdated(
     IDirectManipulationViewport* viewport,
     IDirectManipulationContent* content) {
+  if (!owner_ || !gesture_active_ || !owner_->binding_handler_delegate) {
+    return S_OK;
+  }
   float transform[6];
   HRESULT hr = content->GetContentTransform(transform, ARRAYSIZE(transform));
   if (FAILED(hr)) {
     FML_LOG(ERROR) << "GetContentTransform failed";
     return S_OK;
   }
-  if (!during_synthesized_reset_) {
-    GestureData data = ConvertToGestureData(transform);
-    float scale = data.scale / initial_gesture_data_.scale;
-    float pan_x = data.pan_x - initial_gesture_data_.pan_x;
-    float pan_y = data.pan_y - initial_gesture_data_.pan_y;
-    last_pan_delta_x_ = pan_x - last_pan_x_;
-    last_pan_delta_y_ = pan_y - last_pan_y_;
-    last_pan_x_ = pan_x;
-    last_pan_y_ = pan_y;
-    if (owner_->binding_handler_delegate && !during_inertia_) {
-      owner_->binding_handler_delegate->OnPointerPanZoomUpdate(
-          GetDeviceId(), pan_x, pan_y, scale, 0);
-    }
-  }
+  const GestureData data = ConvertToGestureData(transform);
+  owner_->binding_handler_delegate->OnPointerPanZoomUpdate(
+      GetDeviceId(), data.pan_x - initial_gesture_data_.pan_x,
+      data.pan_y - initial_gesture_data_.pan_y,
+      data.scale / initial_gesture_data_.scale, 0);
   return S_OK;
 }
 
@@ -219,7 +212,6 @@ void DirectManipulationOwner::Destroy() {
   }
 
   if (viewport_) {
-    WARN_IF_FAILED(viewport_->Disable());
     WARN_IF_FAILED(viewport_->Disable());
     WARN_IF_FAILED(viewport_->RemoveEventHandler(viewportHandlerCookie_));
     WARN_IF_FAILED(viewport_->Abandon());

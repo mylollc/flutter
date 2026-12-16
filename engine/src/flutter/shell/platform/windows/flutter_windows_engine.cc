@@ -6,7 +6,9 @@
 
 #include <dwmapi.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <shared_mutex>
 #include <sstream>
 
@@ -146,7 +148,29 @@ FlutterLocale CovertToFlutterLocale(const LanguageInfo& info) {
   return locale;
 }
 
+// The persistent shader cache's folder (SetPersistentCachePath). Never
+// destroyed, so it needs no exit-time destructor.
+std::mutex& PersistentCachePathMutex() {
+  static std::mutex* mutex = new std::mutex();
+  return *mutex;
+}
+
+std::string& PersistentCachePathStorage() {
+  static std::string* path = new std::string();
+  return *path;
+}
+
 }  // namespace
+
+void FlutterWindowsEngine::SetPersistentCachePath(std::string path) {
+  std::scoped_lock lock(PersistentCachePathMutex());
+  PersistentCachePathStorage() = std::move(path);
+}
+
+std::string FlutterWindowsEngine::GetPersistentCachePath() {
+  std::scoped_lock lock(PersistentCachePathMutex());
+  return PersistentCachePathStorage();
+}
 
 FlutterWindowsEngine::FlutterWindowsEngine(
     const FlutterProjectBundle& project,
@@ -192,9 +216,16 @@ FlutterWindowsEngine::FlutterWindowsEngine(
   texture_registrar_ =
       std::make_unique<FlutterWindowsTextureRegistrar>(this, gl_);
 
-  // Check for impeller support.
-  auto& switches = project_->GetSwitches();
-  bool enable_impeller = true;
+  // This fork uses Skia's F16 backing store by default, including in
+  // secondary windows created by plugins. The Impeller GL embedder accepts
+  // only 8-bit framebuffers. Respect explicit overrides and Flutter GPU.
+  const auto switches = project_->GetSwitches();
+  bool enable_impeller =
+      project_->enable_flutter_gpu() ||
+      std::find(switches.begin(), switches.end(), "--enable-flutter-gpu") !=
+          switches.end() ||
+      std::find(switches.begin(), switches.end(),
+                "--enable-flutter-gpu=true") != switches.end();
   if (project_->impeller_switch() == FlutterImpellerSwitch::Enabled) {
     enable_impeller = true;
   } else if (project_->impeller_switch() == FlutterImpellerSwitch::Disabled) {
@@ -214,7 +245,8 @@ FlutterWindowsEngine::FlutterWindowsEngine(
   // framebuffer. The Skia path still expects OpenGL's bottom-left origin.
   egl_manager_ = egl::Manager::Create(
       static_cast<egl::GpuPreference>(project_->gpu_preference()),
-      /*allow_inverted_surface=*/enable_impeller_);
+      /*allow_inverted_surface=*/enable_impeller_,
+      /*max_feature_level=*/std::nullopt, /*prefer_hdr=*/!enable_impeller_);
   window_proc_delegate_manager_ = std::make_unique<WindowProcDelegateManager>();
 
   display_manager_ = std::make_shared<DisplayManagerWin32>(this);
@@ -328,11 +360,11 @@ bool FlutterWindowsEngine::Run(std::string_view entrypoint) {
       // straight copy.
       switches.push_back("--impeller-top-left-default-framebuffer-origin");
     }
-  } else if (project_->impeller_switch() == FlutterImpellerSwitch::Disabled) {
+  } else {
     if (std::find(switches.begin(), switches.end(),
                   "--enable-impeller=false") == switches.end()) {
-      // Impeller was disabled programmatically, so forward the switch to the
-      // engine.
+      // Keep the renderer and the compositor in agreement even if the
+      // embedder's own default changes.
       switches.push_back("--enable-impeller=false");
     }
   }
@@ -394,6 +426,15 @@ bool FlutterWindowsEngine::Run(std::string_view entrypoint) {
   args.command_line_argc = static_cast<int>(argv.size());
   args.command_line_argv = argv.empty() ? nullptr : argv.data();
   args.engine_id = reinterpret_cast<int64_t>(this);
+
+  // Skia's on-disk shader cache keeps compiled GPU programs between launches.
+  // Windows has no default folder for it (fml::paths::GetCachesDirectory is
+  // unsupported here), so without one set by the app it stays off and every
+  // launch compiles each shader again.
+  std::string persistent_cache_path = GetPersistentCachePath();
+  if (!persistent_cache_path.empty()) {
+    args.persistent_cache_path = persistent_cache_path.c_str();
+  }
 
   // Fail if conflicting non-default entrypoints are specified in the method
   // argument and the project.

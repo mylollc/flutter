@@ -181,15 +181,20 @@ std::vector<GLint>& TexImage2DInternalFormats() {
   return internal_formats;
 }
 
+GLenum last_pixel_type = 0;
+GLenum last_pixel_format = 0;
+
 void RecordTexImage2D(GLenum,
                       GLint,
                       GLint internalformat,
                       GLsizei,
                       GLsizei,
                       GLint,
-                      GLenum,
-                      GLenum,
+                      GLenum format,
+                      GLenum pixel_type,
                       const void*) {
+  last_pixel_format = format;
+  last_pixel_type = pixel_type;
   TexImage2DInternalFormats().push_back(internalformat);
 }
 
@@ -229,6 +234,8 @@ class CompositorOpenGLTest : public WindowsTest {
  protected:
   void TearDown() override {
     TexImage2DInternalFormats().clear();
+    last_pixel_format = 0;
+    last_pixel_type = 0;
     WindowsTest::TearDown();
   }
 
@@ -246,6 +253,9 @@ class CompositorOpenGLTest : public WindowsTest {
     EXPECT_CALL(*egl_manager_, render_context)
         .Times(AnyNumber())
         .WillRepeatedly(Return(render_context_.get()));
+    EXPECT_CALL(*egl_manager_, is_rgba16float)
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(false));
 
     FlutterWindowsEngineBuilder builder{GetContext()};
 
@@ -503,6 +513,8 @@ TEST_F(CompositorOpenGLTest, CreateBackingStoreGLES3Sized) {
   EXPECT_CALL(*render_context(), MakeCurrent).WillOnce(Return(true));
   ASSERT_TRUE(compositor.CreateBackingStore(config, &backing_store));
   EXPECT_EQ(TexImage2DInternalFormats(), std::vector<GLint>{GL_RGBA8});
+  EXPECT_EQ(backing_store.open_gl.framebuffer.target,
+            static_cast<uint32_t>(GL_RGBA8));
   ASSERT_TRUE(compositor.CollectBackingStore(&backing_store));
 }
 
@@ -602,6 +614,44 @@ TEST_F(CompositorOpenGLTest, NoSurfaceIgnored) {
 
   EXPECT_FALSE(compositor.Present(view(), &layer_ptr, 1));
 
+  ASSERT_TRUE(compositor.CollectBackingStore(&backing_store));
+}
+
+// The backend always sees a sized F16 format. GLES 2 requires the unsized
+// format with the OES half-float type and GLES 3 takes the core enums.
+TEST_F(CompositorOpenGLTest, CreateBackingStoreF16GLES2) {
+  UseHeadlessEngine();
+  EXPECT_CALL(*egl_manager(), is_rgba16float).WillOnce(Return(true));
+  EXPECT_CALL(*render_context(), MakeCurrent).WillOnce(Return(true));
+
+  CompositorOpenGL compositor{engine(), kRecordingResolverGLES2,
+                              /*enable_impeller=*/false};
+  FlutterBackingStoreConfig config = {};
+  FlutterBackingStore backing_store = {};
+  ASSERT_TRUE(compositor.CreateBackingStore(config, &backing_store));
+  EXPECT_EQ(backing_store.open_gl.framebuffer.target,
+            static_cast<uint32_t>(GL_RGBA16F));
+  EXPECT_EQ(TexImage2DInternalFormats(), std::vector<GLint>{GL_RGBA});
+  EXPECT_EQ(last_pixel_format, static_cast<GLenum>(GL_RGBA));
+  EXPECT_EQ(last_pixel_type, static_cast<GLenum>(GL_HALF_FLOAT_OES));
+  ASSERT_TRUE(compositor.CollectBackingStore(&backing_store));
+}
+
+TEST_F(CompositorOpenGLTest, CreateBackingStoreF16GLES3) {
+  UseHeadlessEngine();
+  EXPECT_CALL(*egl_manager(), is_rgba16float).WillOnce(Return(true));
+  EXPECT_CALL(*render_context(), MakeCurrent).WillOnce(Return(true));
+
+  CompositorOpenGL compositor{engine(), kRecordingResolverGLES3,
+                              /*enable_impeller=*/false};
+  FlutterBackingStoreConfig config = {};
+  FlutterBackingStore backing_store = {};
+  ASSERT_TRUE(compositor.CreateBackingStore(config, &backing_store));
+  EXPECT_EQ(backing_store.open_gl.framebuffer.target,
+            static_cast<uint32_t>(GL_RGBA16F));
+  EXPECT_EQ(TexImage2DInternalFormats(), std::vector<GLint>{GL_RGBA16F});
+  EXPECT_EQ(last_pixel_format, static_cast<GLenum>(GL_RGBA));
+  EXPECT_EQ(last_pixel_type, static_cast<GLenum>(GL_HALF_FLOAT));
   ASSERT_TRUE(compositor.CollectBackingStore(&backing_store));
 }
 

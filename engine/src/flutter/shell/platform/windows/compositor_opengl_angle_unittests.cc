@@ -81,9 +81,11 @@ class CompositorOpenGLANGLETest
   FlutterWindowsView* view() { return view_.get(); }
 
   void UseHeadlessEngine() {
-    auto egl_manager = egl::Manager::Create(egl::GpuPreference::NoPreference,
-                                            /*allow_inverted_surface=*/false,
-                                            GetParam().max_feature_level);
+    auto egl_manager = egl::Manager::Create(
+        egl::GpuPreference::NoPreference,
+        /*allow_inverted_surface=*/GetParam().enable_impeller,
+        GetParam().max_feature_level,
+        /*prefer_hdr=*/!GetParam().enable_impeller);
     EXPECT_NE(egl_manager, nullptr);
 
     FlutterWindowsEngineBuilder builder{GetContext()};
@@ -167,8 +169,31 @@ TEST_P(CompositorOpenGLANGLETest, Present) {
   layer.size = {320, 240};
   const FlutterLayer* layer_ptr = &layer;
 
+  // Skia reuses this GL context for offscreen draws between frames.
+  // Exercise the first F16 presentation, including lazy shader setup.
+  impeller::ProcTableGLES gl{kEGLResolver};
+  ASSERT_TRUE(gl.IsValid());
+  const bool hdr = engine()->egl_manager()->is_rgba16float();
+  if (hdr) {
+    EXPECT_FALSE(GetParam().enable_impeller);
+    gl.Enable(GL_SCISSOR_TEST);
+    gl.Viewport(1, 2, 3, 4);
+  }
   EXPECT_TRUE(compositor.Present(view(), &layer_ptr, 1));
   ExpectNoGLError();
+
+  if (hdr) {
+    GLboolean enabled = GL_FALSE;
+    gl.GetBooleanv(GL_SCISSOR_TEST, &enabled);
+    EXPECT_EQ(enabled, GL_TRUE);
+    GLint viewport[4] = {};
+    gl.GetIntegerv(GL_VIEWPORT, viewport);
+    EXPECT_EQ(viewport[0], 1);
+    EXPECT_EQ(viewport[1], 2);
+    EXPECT_EQ(viewport[2], 3);
+    EXPECT_EQ(viewport[3], 4);
+    gl.Disable(GL_SCISSOR_TEST);
+  }
 
   ASSERT_TRUE(compositor.CollectBackingStore(&backing_store));
 }

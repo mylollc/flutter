@@ -63,10 +63,11 @@ int Manager::instance_count_ = 0;
 std::unique_ptr<Manager> Manager::Create(
     GpuPreference gpu_preference,
     bool allow_inverted_surface,
-    std::optional<D3DFeatureLevel> max_feature_level) {
+    std::optional<D3DFeatureLevel> max_feature_level,
+    bool prefer_hdr) {
   std::unique_ptr<Manager> manager;
-  manager.reset(
-      new Manager(gpu_preference, allow_inverted_surface, max_feature_level));
+  manager.reset(new Manager(gpu_preference, allow_inverted_surface,
+                            max_feature_level, prefer_hdr));
   if (!manager->IsValid()) {
     return nullptr;
   }
@@ -75,7 +76,8 @@ std::unique_ptr<Manager> Manager::Create(
 
 Manager::Manager(GpuPreference gpu_preference,
                  bool allow_inverted_surface,
-                 std::optional<D3DFeatureLevel> max_feature_level) {
+                 std::optional<D3DFeatureLevel> max_feature_level,
+                 bool prefer_hdr) {
   ++instance_count_;
 
   if (!InitializeDisplay(gpu_preference, allow_inverted_surface,
@@ -83,7 +85,7 @@ Manager::Manager(GpuPreference gpu_preference,
     return;
   }
 
-  if (!InitializeConfig()) {
+  if (!InitializeConfig(prefer_hdr)) {
     return;
   }
 
@@ -272,23 +274,73 @@ bool Manager::InitializeDisplay(
   FML_UNREACHABLE();
 }
 
-bool Manager::InitializeConfig() {
-  const EGLint config_attributes[] = {EGL_RED_SIZE,   8, EGL_GREEN_SIZE,   8,
-                                      EGL_BLUE_SIZE,  8, EGL_ALPHA_SIZE,   8,
-                                      EGL_DEPTH_SIZE, 8, EGL_STENCIL_SIZE, 8,
-                                      EGL_NONE};
+bool Manager::InitializeConfig(bool prefer_hdr) {
+  // Prefer an RGBA16 float-component config so HDR content can be composited
+  // with values >1.0 preserved. The paired surface colorspace attribute in
+  // CreateWindowSurface completes the HDR presentation chain. Falls back to
+  // the legacy RGBA8 config on systems where ANGLE can't supply F16 (e.g.
+  // older drivers, WARP software fallback, D3D11 Feature Level 9_3).
+  //
+  // Skia uses F16 on every compatible display, whether or not Windows HDR is
+  // on, so HDR turned on while the app runs needs no relaunch: the config is
+  // fixed for the life of the contexts, and the surface's colour space
+  // (scRGB) already carries values above 1.0 to a display that has HDR on.
+  // On a display with HDR off, Windows clips them at SDR white. The UI looks
+  // the same on both surfaces: embedder.cc tags the F16 backing store sRGB,
+  // so Skia composites the UI in sRGB as on the 8-bit surface, and
+  // |CompositorOpenGL::Present| converts it to scRGB once, scaled to the
+  // display's SDR white level (1.0 on a display with HDR off).
+  const EGLint f16_config_attributes[] = {EGL_COLOR_COMPONENT_TYPE_EXT,
+                                          EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT,
+                                          EGL_RED_SIZE,
+                                          16,
+                                          EGL_GREEN_SIZE,
+                                          16,
+                                          EGL_BLUE_SIZE,
+                                          16,
+                                          EGL_ALPHA_SIZE,
+                                          16,
+                                          EGL_DEPTH_SIZE,
+                                          8,
+                                          EGL_STENCIL_SIZE,
+                                          8,
+                                          EGL_NONE};
+
+  const EGLint rgba8_config_attributes[] = {
+      EGL_RED_SIZE,   8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE,    8,
+      EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 8, EGL_STENCIL_SIZE, 8,
+      EGL_NONE};
 
   EGLint num_config = 0;
 
-  EGLBoolean result =
-      ::eglChooseConfig(display_, config_attributes, &config_, 1, &num_config);
-
-  if (result == EGL_TRUE && num_config > 0) {
-    return true;
+  // Always pick an RGBA8 config as well — needed by
+  // |CreateSurfaceFromHandle| when external textures hand us 8-bit
+  // shared handles (e.g. media_kit's BGRA8 video output). Without a
+  // matching 8-bit config, ANGLE rejects pbuffer creation with
+  // EGL_BAD_PARAMETER even if |config_| is F16.
+  if (::eglChooseConfig(display_, rgba8_config_attributes, &config_rgba8_, 1,
+                        &num_config) != EGL_TRUE ||
+      num_config == 0) {
+    LogEGLError("Failed to choose RGBA8 EGL config");
+    return false;
   }
 
-  LogEGLError("Failed to choose EGL config");
-  return false;
+  config_ = config_rgba8_;
+  const char* extensions = ::eglQueryString(display_, EGL_EXTENSIONS);
+  if (extensions && HasExtension(extensions, "EGL_EXT_pixel_format_float")) {
+    EGLConfig f16 = nullptr;
+    if (::eglChooseConfig(display_, f16_config_attributes, &f16, 1,
+                          &num_config) == EGL_TRUE &&
+        num_config > 0) {
+      config_rgba16float_ = f16;
+      if (prefer_hdr &&
+          HasExtension(extensions, "EGL_EXT_gl_colorspace_scrgb_linear") &&
+          HasExtension(extensions, "EGL_ANGLE_direct_composition")) {
+        config_ = f16;
+      }
+    }
+  }
+  return true;
 }
 
 bool Manager::InitializeContexts() {
@@ -319,6 +371,7 @@ bool Manager::InitializeContexts() {
       ::eglCreateContext(display_, config_, render_context, context_attributes);
   if (resource_context == EGL_NO_CONTEXT) {
     LogEGLError("Failed to create EGL resource context");
+    ::eglDestroyContext(display_, render_context);
     return false;
   }
 
@@ -438,17 +491,36 @@ std::unique_ptr<WindowSurface> Manager::CreateWindowSurface(HWND hwnd,
       EGL_FIXED_SIZE_ANGLE,       EGL_TRUE,   EGL_WIDTH,
       static_cast<EGLint>(width), EGL_HEIGHT, static_cast<EGLint>(height),
   };
-
   if (surface_orientation_ != 0) {
     surface_attributes.push_back(EGL_SURFACE_ORIENTATION_ANGLE);
     surface_attributes.push_back(surface_orientation_);
   }
 
+  // SetColorSpace1 requires a flip-model swap chain. ANGLE creates one
+  // through DirectComposition and uses the requested scRGB color space.
+  const auto base_attributes = surface_attributes.size();
+  if (is_rgba16float()) {
+    surface_attributes.push_back(EGL_GL_COLORSPACE);
+    surface_attributes.push_back(EGL_GL_COLORSPACE_SCRGB_LINEAR_EXT);
+    surface_attributes.push_back(EGL_DIRECT_COMPOSITION_ANGLE);
+    surface_attributes.push_back(EGL_TRUE);
+  }
   surface_attributes.push_back(EGL_NONE);
 
-  auto const surface = ::eglCreateWindowSurface(
+  EGLSurface surface = ::eglCreateWindowSurface(
       display_, config_, static_cast<EGLNativeWindowType>(hwnd),
       surface_attributes.data());
+
+  if (is_rgba16float() && surface == EGL_NO_SURFACE) {
+    EGLint err = ::eglGetError();
+    FML_LOG(INFO) << "HDR surface creation failed (eglError=0x" << std::hex
+                  << err << std::dec << "); retrying without HDR attributes.";
+    surface_attributes[base_attributes] = EGL_NONE;
+    surface = ::eglCreateWindowSurface(display_, config_,
+                                       static_cast<EGLNativeWindowType>(hwnd),
+                                       surface_attributes.data());
+  }
+
   if (surface == EGL_NO_SURFACE) {
     LogEGLError("Surface creation failed.");
     return nullptr;
@@ -464,9 +536,17 @@ bool Manager::HasContextCurrent() {
 
 EGLSurface Manager::CreateSurfaceFromHandle(EGLenum handle_type,
                                             EGLClientBuffer handle,
-                                            const EGLint* attributes) const {
+                                            const EGLint* attributes,
+                                            bool is_rgba16float) const {
+  // Pick the config whose pixel format matches the incoming client
+  // buffer. Passing an F16 config for an 8-bit shared handle (or vice
+  // versa) makes ANGLE reject the pbuffer with EGL_BAD_PARAMETER.
+  EGLConfig config = is_rgba16float ? config_rgba16float_ : config_rgba8_;
+  if (!config) {
+    return EGL_NO_SURFACE;
+  }
   return ::eglCreatePbufferFromClientBuffer(display_, handle_type, handle,
-                                            config_, attributes);
+                                            config, attributes);
 }
 
 bool Manager::GetDevice(ID3D11Device** device) {

@@ -56,10 +56,13 @@ class Manager {
   // most that feature level, even if the hardware supports a higher one. This
   // is intended for testing: capping to 10_0 makes ANGLE expose only an
   // OpenGL ES 2.0 context, emulating older GPUs on any machine.
+  //
+  // |prefer_hdr| requests an RGBA16F surface for the Skia compositor.
   static std::unique_ptr<Manager> Create(
       GpuPreference gpu_preference,
       bool allow_inverted_surface,
-      std::optional<D3DFeatureLevel> max_feature_level = std::nullopt);
+      std::optional<D3DFeatureLevel> max_feature_level = std::nullopt,
+      bool prefer_hdr = false);
 
   virtual ~Manager();
 
@@ -84,9 +87,19 @@ class Manager {
   bool HasContextCurrent();
 
   // Creates a |EGLSurface| from the provided handle.
+  //
+  // |is_rgba16float| selects the EGL config used for the pbuffer:
+  //   * true  → the RGBA16F config (matches HDR/FP16 shared handles)
+  //   * false → the RGBA8 config (matches 8-bit BGRA shared handles,
+  //             including media_kit's video output)
+  //
+  // Without this distinction ANGLE rejects pbuffer creation with
+  // EGL_BAD_PARAMETER when the buffer format doesn't match the config,
+  // which broke media_kit video after the FP16 config landed.
   EGLSurface CreateSurfaceFromHandle(EGLenum handle_type,
                                      EGLClientBuffer handle,
-                                     const EGLint* attributes) const;
+                                     const EGLint* attributes,
+                                     bool is_rgba16float) const;
 
   // Gets the |EGLDisplay|.
   EGLDisplay egl_display() const { return display_; };
@@ -111,6 +124,14 @@ class Manager {
   // Get the EGL context used for async texture uploads.
   virtual Context* resource_context() const;
 
+  // True when ANGLE supplied an RGBA16 float-component config; composed
+  // Flutter surfaces should render into F16 backing stores so HDR highlights
+  // survive compositing. Callers must mirror this into the GL format they
+  // request for backing-store textures.
+  virtual bool is_rgba16float() const {
+    return config_ != nullptr && config_ == config_rgba16float_;
+  }
+
   static std::optional<LUID> GetLowPowerGpuLuid();
 
   static std::optional<LUID> GetHighPerformanceGpuLuid();
@@ -120,7 +141,8 @@ class Manager {
   // for the lifetime of the manager.
   Manager(GpuPreference gpu_preference,
           bool allow_inverted_surface,
-          std::optional<D3DFeatureLevel> max_feature_level = std::nullopt);
+          std::optional<D3DFeatureLevel> max_feature_level = std::nullopt,
+          bool prefer_hdr = false);
 
  private:
   // Number of active instances of Manager
@@ -136,7 +158,7 @@ class Manager {
                          std::optional<D3DFeatureLevel> max_feature_level);
 
   // Initialize the EGL configs.
-  bool InitializeConfig();
+  bool InitializeConfig(bool prefer_hdr);
 
   // Initialize the EGL render and resource contexts.
   bool InitializeContexts();
@@ -165,8 +187,21 @@ class Manager {
   // EGL representation of native display.
   EGLDisplay display_ = EGL_NO_DISPLAY;
 
-  // EGL framebuffer configuration.
+  // EGL framebuffer configuration used for the main Flutter render
+  // context (F16 when available, else RGBA8 — same config as
+  // |config_rgba8_| in that case).
   EGLConfig config_ = nullptr;
+
+  // RGBA8 EGL framebuffer configuration used for 8-bit shared-handle
+  // pbuffer creation (e.g., media_kit's BGRA8 video output textures).
+  // Always populated on success, independent of whether F16 is
+  // available. ANGLE's |eglCreatePbufferFromClientBuffer| rejects the
+  // call when the buffer format doesn't match the config, so 8-bit
+  // external textures must bind against an 8-bit config.
+  EGLConfig config_rgba8_ = nullptr;
+
+  // A float pbuffer can supply an external texture even on an SDR surface.
+  EGLConfig config_rgba16float_ = nullptr;
 
   // The EGL context used to render Flutter views.
   std::unique_ptr<Context> render_context_;

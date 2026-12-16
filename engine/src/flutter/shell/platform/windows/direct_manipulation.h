@@ -43,7 +43,7 @@ class DirectManipulationOwner {
   void Destroy();
   // The target that should be updated when DirectManipulation provides a new
   // pan/zoom transformation.
-  WindowBindingHandlerDelegate* binding_handler_delegate;
+  WindowBindingHandlerDelegate* binding_handler_delegate = nullptr;
 
  private:
   // The window gesture input is occuring on.
@@ -121,9 +121,8 @@ class DirectManipulationEventHandler
   // A flag is needed to ensure that false events created as the reset occurs
   // are not sent to the flutter framework.
   bool during_synthesized_reset_ = false;
-  // Store whether current events are from synthetic inertia rather than user
-  // input.
-  bool during_inertia_ = false;
+  // True from PanZoomStart until PanZoomEnd, including inertia updates.
+  bool gesture_active_ = false;
   // The transform might not be able to be reset before the next gesture, so
   // the initial state needs to be stored for reference.
   GestureData initial_gesture_data_ = {
@@ -131,12 +130,6 @@ class DirectManipulationEventHandler
       0,  // pan_x
       0,  // pan_y
   };
-  // Store the difference between the last pan offsets to determine if inertia
-  // has been cancelled in the middle of an animation.
-  float last_pan_x_ = 0.0;
-  float last_pan_y_ = 0.0;
-  float last_pan_delta_x_ = 0.0;
-  float last_pan_delta_y_ = 0.0;
 };
 
 }  // namespace flutter

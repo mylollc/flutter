@@ -230,6 +230,18 @@ FLUTTER_EXPORT bool FlutterDesktopEngineDestroy(FlutterDesktopEngineRef engine);
 FLUTTER_EXPORT bool FlutterDesktopEngineRun(FlutterDesktopEngineRef engine,
                                             const char* entry_point);
 
+// Sets the folder where the engine keeps compiled GPU programs between launches
+// (Skia's persistent shader cache), so a later launch loads them instead of
+// compiling them again. Windows has no default folder, so without this call
+// the cache is off.
+//
+// The folder must exist. The engine keeps its files in a subfolder named after
+// the engine and Skia versions, and removes the subfolders of other engine
+// versions. The cache is shared by every engine in the process and is set up
+// when the first one runs, so call this before running any engine. A null or
+// empty |path| turns the cache off.
+FLUTTER_EXPORT void FlutterDesktopSetPersistentCachePath(const wchar_t* path);
+
 // DEPRECATED: This is no longer necessary to call, Flutter will take care of
 // processing engine messages transparently through DispatchMessage.
 //
@@ -312,6 +324,21 @@ FLUTTER_EXPORT IDXGIAdapter* FlutterDesktopViewGetGraphicsAdapter(
 FLUTTER_EXPORT bool FlutterDesktopEngineGetGraphicsAdapter(
     FlutterDesktopEngineRef engine,
     IDXGIAdapter** adapter_out);
+
+// Returns true when the view uses the RGBA16F EGL configuration. This
+// requires Skia and a compatible ANGLE driver. The monitor's Windows HDR
+// setting and support for presenting scRGB are separate capabilities.
+FLUTTER_EXPORT bool FlutterDesktopViewIsHdrSurface(FlutterDesktopViewRef view);
+
+// Returns true when the view composites its UI in gamma-encoded sRGB on
+// either window surface: the F16 surface's backing store is tagged sRGB and
+// converted to linear scRGB (scaled to the display's SDR white level) when it
+// is presented, so text and translucent fills blend as on the 8-bit surface.
+// An app whose own fragment shaders write directly to the screen must then
+// encode sRGB whatever FlutterDesktopViewIsHdrSurface answers. Engines without
+// this function composite the F16 surface in linear light.
+FLUTTER_EXPORT bool FlutterDesktopViewComposesInSrgb(
+    FlutterDesktopViewRef view);
 
 // Called to pass an external window message to the engine for lifecycle
 // state updates. Non-Flutter windows must call this method in their WndProc

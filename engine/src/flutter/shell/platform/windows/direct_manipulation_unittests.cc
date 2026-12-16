@@ -152,6 +152,7 @@ TEST(DirectManipulationTest, TestGesture) {
   auto handler =
       fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
   int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
+  EXPECT_CALL(content, Release()).Times(1);
   EXPECT_CALL(viewport, GetPrimaryContent(_, _))
       .WillOnce([&content](REFIID in, void** out) {
         *out = &content;
@@ -213,6 +214,7 @@ TEST(DirectManipulationTest, TestRounding) {
   auto handler =
       fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
   int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
+  EXPECT_CALL(content, Release()).Times(1);
   EXPECT_CALL(viewport, GetPrimaryContent(_, _))
       .WillOnce([&content](REFIID in, void** out) {
         *out = &content;
@@ -283,111 +285,6 @@ TEST(DirectManipulationTest, TestRounding) {
                                    DIRECTMANIPULATION_INERTIA);
 }
 
-TEST(DirectManipulationTest, TestInertiaCancelSentForUserCancel) {
-  MockIDirectManipulationContent content;
-  MockWindowBindingHandlerDelegate delegate;
-  MockIDirectManipulationViewport viewport;
-  const int DISPLAY_WIDTH = 800;
-  const int DISPLAY_HEIGHT = 600;
-  auto owner = std::make_unique<DirectManipulationOwner>(nullptr);
-  owner->SetBindingHandlerDelegate(&delegate);
-  auto handler =
-      fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
-  int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
-  // No need to mock the actual gesture, just start at the end.
-  EXPECT_CALL(viewport, GetViewportRect(_))
-      .WillOnce([DISPLAY_WIDTH, DISPLAY_HEIGHT](RECT* rect) {
-        rect->left = 0;
-        rect->top = 0;
-        rect->right = DISPLAY_WIDTH;
-        rect->bottom = DISPLAY_HEIGHT;
-        return S_OK;
-      });
-  EXPECT_CALL(viewport, ZoomToRect(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, false))
-      .WillOnce(::testing::Return(S_OK));
-  EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
-  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
-                                   DIRECTMANIPULATION_INERTIA,
-                                   DIRECTMANIPULATION_RUNNING);
-  // Have pan_y change by 10 between inertia updates.
-  EXPECT_CALL(content, GetContentTransform(_, 6))
-      .WillOnce([](float* transform, DWORD size) {
-        transform[0] = 1;
-        transform[4] = 0;
-        transform[5] = 100;
-        return S_OK;
-      });
-  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
-                            (IDirectManipulationContent*)&content);
-  EXPECT_CALL(content, GetContentTransform(_, 6))
-      .WillOnce([](float* transform, DWORD size) {
-        transform[0] = 1;
-        transform[4] = 0;
-        transform[5] = 110;
-        return S_OK;
-      });
-  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
-                            (IDirectManipulationContent*)&content);
-  // This looks like an interruption in the middle of synthetic inertia because
-  // of user input.
-  EXPECT_CALL(delegate, OnScrollInertiaCancel(device_id));
-  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
-                                   DIRECTMANIPULATION_READY,
-                                   DIRECTMANIPULATION_INERTIA);
-}
-
-TEST(DirectManipulationTest, TestInertiaCamcelNotSentAtInertiaEnd) {
-  MockIDirectManipulationContent content;
-  MockWindowBindingHandlerDelegate delegate;
-  MockIDirectManipulationViewport viewport;
-  const int DISPLAY_WIDTH = 800;
-  const int DISPLAY_HEIGHT = 600;
-  auto owner = std::make_unique<DirectManipulationOwner>(nullptr);
-  owner->SetBindingHandlerDelegate(&delegate);
-  auto handler =
-      fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
-  int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
-  // No need to mock the actual gesture, just start at the end.
-  EXPECT_CALL(viewport, GetViewportRect(_))
-      .WillOnce([DISPLAY_WIDTH, DISPLAY_HEIGHT](RECT* rect) {
-        rect->left = 0;
-        rect->top = 0;
-        rect->right = DISPLAY_WIDTH;
-        rect->bottom = DISPLAY_HEIGHT;
-        return S_OK;
-      });
-  EXPECT_CALL(viewport, ZoomToRect(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, false))
-      .WillOnce(::testing::Return(S_OK));
-  EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
-  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
-                                   DIRECTMANIPULATION_INERTIA,
-                                   DIRECTMANIPULATION_RUNNING);
-  // Have no change in pan between events.
-  EXPECT_CALL(content, GetContentTransform(_, 6))
-      .WillOnce([](float* transform, DWORD size) {
-        transform[0] = 1;
-        transform[4] = 0;
-        transform[5] = 140;
-        return S_OK;
-      });
-  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
-                            (IDirectManipulationContent*)&content);
-  EXPECT_CALL(content, GetContentTransform(_, 6))
-      .WillOnce([](float* transform, DWORD size) {
-        transform[0] = 1;
-        transform[4] = 0;
-        transform[5] = 140;
-        return S_OK;
-      });
-  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
-                            (IDirectManipulationContent*)&content);
-  // OnScrollInertiaCancel should not be called.
-  EXPECT_CALL(delegate, OnScrollInertiaCancel(device_id)).Times(0);
-  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
-                                   DIRECTMANIPULATION_READY,
-                                   DIRECTMANIPULATION_INERTIA);
-}
-
 // Have some initial values in the matrix, only the differences should be
 // reported.
 TEST(DirectManipulationTest, TestGestureWithInitialData) {
@@ -404,6 +301,7 @@ TEST(DirectManipulationTest, TestGestureWithInitialData) {
   auto handler =
       fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
   int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
+  EXPECT_CALL(content, Release()).Times(1);
   EXPECT_CALL(viewport, GetPrimaryContent(_, _))
       .WillOnce([&content](REFIID in, void** out) {
         *out = &content;
@@ -450,6 +348,101 @@ TEST(DirectManipulationTest, TestGestureWithInitialData) {
   handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
                                    DIRECTMANIPULATION_READY,
                                    DIRECTMANIPULATION_INERTIA);
+}
+
+// A fast swipe can end after one input sample. The framework must see the
+// following inertia samples before it receives the matching PanZoomEnd.
+TEST(DirectManipulationTest, ForwardsInertiaUntilReady) {
+  MockIDirectManipulationContent content;
+  MockWindowBindingHandlerDelegate delegate;
+  MockIDirectManipulationViewport viewport;
+  DirectManipulationOwner owner(nullptr);
+  owner.SetBindingHandlerDelegate(&delegate);
+  auto handler = fml::MakeRefCounted<DirectManipulationEventHandler>(&owner);
+  const int32_t device_id =
+      static_cast<int32_t>(reinterpret_cast<intptr_t>(handler.get()));
+  float y = 0;
+  EXPECT_CALL(viewport, GetPrimaryContent(_, _))
+      .WillOnce([&](REFIID, void** out) {
+        *out = &content;
+        return S_OK;
+      });
+  EXPECT_CALL(content, Release()).Times(1);
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillRepeatedly([&](float* transform, DWORD) {
+        transform[0] = 1.0f;
+        transform[4] = 0;
+        transform[5] = y;
+        return S_OK;
+      });
+  EXPECT_CALL(delegate, OnScrollInertiaCancel(_)).Times(0);
+  ::testing::InSequence sequence;
+  EXPECT_CALL(delegate, OnPointerPanZoomStart(device_id));
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 50, 1, 0));
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 70, 1, 0));
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 75, 1, 0));
+  EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
+  EXPECT_CALL(viewport, GetViewportRect(_)).WillOnce([](RECT* rect) {
+    *rect = {0, 0, 800, 600};
+    return S_OK;
+  });
+  EXPECT_CALL(viewport, ZoomToRect(0, 0, 800, 600, false))
+      .WillOnce(::testing::Return(S_OK));
+
+  handler->OnViewportStatusChanged(&viewport, DIRECTMANIPULATION_RUNNING,
+                                   DIRECTMANIPULATION_READY);
+  y = 50;
+  handler->OnContentUpdated(&viewport, &content);
+  handler->OnViewportStatusChanged(&viewport, DIRECTMANIPULATION_INERTIA,
+                                   DIRECTMANIPULATION_RUNNING);
+  y = 70;
+  handler->OnContentUpdated(&viewport, &content);
+  y = 75;
+  handler->OnContentUpdated(&viewport, &content);
+  handler->OnViewportStatusChanged(&viewport, DIRECTMANIPULATION_READY,
+                                   DIRECTMANIPULATION_INERTIA);
+  handler->OnContentUpdated(&viewport, &content);
+}
+
+TEST(DirectManipulationTest, NewTouchEndsInertiaAndStartsNewGesture) {
+  MockIDirectManipulationContent content;
+  MockWindowBindingHandlerDelegate delegate;
+  MockIDirectManipulationViewport viewport;
+  DirectManipulationOwner owner(nullptr);
+  owner.SetBindingHandlerDelegate(&delegate);
+  auto handler = fml::MakeRefCounted<DirectManipulationEventHandler>(&owner);
+  EXPECT_CALL(viewport, GetPrimaryContent(_, _))
+      .WillRepeatedly([&](REFIID, void** out) {
+        *out = &content;
+        return S_OK;
+      });
+  EXPECT_CALL(content, Release()).Times(2);
+  float y = 0;
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillRepeatedly([&](float* transform, DWORD) {
+        transform[0] = 1.0f;
+        transform[4] = 0;
+        transform[5] = y;
+        return S_OK;
+      });
+  ::testing::InSequence sequence;
+  EXPECT_CALL(delegate, OnPointerPanZoomStart(_));
+  EXPECT_CALL(delegate, OnPointerPanZoomEnd(_));
+  EXPECT_CALL(delegate, OnPointerPanZoomStart(_));
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(_, 0, 10, 1, 0));
+  EXPECT_CALL(delegate, OnPointerPanZoomEnd(_));
+
+  handler->OnViewportStatusChanged(&viewport, DIRECTMANIPULATION_RUNNING,
+                                   DIRECTMANIPULATION_READY);
+  handler->OnViewportStatusChanged(&viewport, DIRECTMANIPULATION_INERTIA,
+                                   DIRECTMANIPULATION_RUNNING);
+  y = 50;
+  handler->OnViewportStatusChanged(&viewport, DIRECTMANIPULATION_RUNNING,
+                                   DIRECTMANIPULATION_INERTIA);
+  y = 60;
+  handler->OnContentUpdated(&viewport, &content);
+  handler->OnViewportStatusChanged(&viewport, DIRECTMANIPULATION_DISABLED,
+                                   DIRECTMANIPULATION_RUNNING);
 }
 
 }  // namespace testing

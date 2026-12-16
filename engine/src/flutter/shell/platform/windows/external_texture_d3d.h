@@ -22,7 +22,7 @@ class ExternalTextureD3d : public ExternalTexture {
       FlutterDesktopGpuSurfaceType type,
       const FlutterDesktopGpuSurfaceTextureCallback texture_callback,
       void* user_data,
-      const egl::Manager* egl_manager,
+      egl::Manager* egl_manager,
       std::shared_ptr<egl::ProcTable> gl);
   virtual ~ExternalTextureD3d();
 
@@ -42,11 +42,15 @@ class ExternalTextureD3d : public ExternalTexture {
   FlutterDesktopGpuSurfaceType type_;
   const FlutterDesktopGpuSurfaceTextureCallback texture_callback_;
   void* const user_data_;
-  const egl::Manager* egl_manager_;
+  egl::Manager* egl_manager_;
   std::shared_ptr<egl::ProcTable> gl_;
   GLuint gl_texture_ = 0;
   EGLSurface egl_surface_ = EGL_NO_SURFACE;
   void* last_surface_handle_ = nullptr;
+  // True when the D3D texture is DXGI_FORMAT_R16G16B16A16_FLOAT.
+  // Used to report GL_RGBA16F_EXT instead of GL_RGBA8_OES to the engine,
+  // preserving HDR values >1.0.
+  bool is_rgba16float_ = false;
 
   FML_DISALLOW_COPY_AND_ASSIGN(ExternalTextureD3d);
 };

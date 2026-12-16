@@ -104,6 +104,14 @@ class FlutterWindowsEngine {
   // Must be called on the platform thread.
   static FlutterWindowsEngine* GetEngineForId(int64_t engine_id);
 
+  // Sets the folder Skia's persistent shader cache uses, for every engine
+  // this process runs after the call. Empty turns the cache off (the default).
+  // See FlutterDesktopSetPersistentCachePath.
+  static void SetPersistentCachePath(std::string path);
+
+  // The folder set by SetPersistentCachePath; empty when none is set.
+  static std::string GetPersistentCachePath();
+
   // Starts running the entrypoint function specifed in the project bundle. If
   // unspecified, defaults to main().
   //
@@ -453,13 +461,14 @@ class FlutterWindowsEngine {
   // The plugin registrar handle given to API clients.
   std::unique_ptr<FlutterDesktopPluginRegistrar> plugin_registrar_;
 
-  // The texture registrar.
-  std::unique_ptr<FlutterWindowsTextureRegistrar> texture_registrar_;
-
   // An object used for intializing ANGLE and creating / destroying render
   // surfaces. If nullptr, ANGLE failed to initialize and software rendering
   // should be used instead.
   std::unique_ptr<egl::Manager> egl_manager_;
+
+  // Registered external textures release their EGL surfaces at shutdown.
+  // Destroy them before the EGL manager they reference.
+  std::unique_ptr<FlutterWindowsTextureRegistrar> texture_registrar_;
 
   // The compositor that creates backing stores for the engine to render into
   // and then presents them onto views.
