@@ -54,6 +54,7 @@ class ImageExternalTextureVKImpeller : public ImageExternalTexture {
   /// Returns the texture now drawn, or nullptr (with `dl_image_` unchanged)
   /// on failure.
   std::shared_ptr<impeller::TextureVK> IngestHardwareBuffer(
+      const PaintContext& context,
       AHardwareBuffer* ahb,
       int color_space,
       bool acquire_ownership,

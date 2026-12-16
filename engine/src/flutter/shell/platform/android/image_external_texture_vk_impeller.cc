@@ -13,6 +13,7 @@
 #include "flutter/impeller/core/formats.h"
 #include "flutter/impeller/core/gpu_submission_tracker.h"
 #include "flutter/impeller/core/texture_descriptor.h"
+#include "flutter/impeller/display_list/aiks_context.h"
 #include "flutter/impeller/display_list/dl_image_impeller.h"
 #include "flutter/impeller/renderer/backend/vulkan/android/ahb_texture_source_vk.h"
 #include "flutter/impeller/renderer/backend/vulkan/capabilities_vk.h"
@@ -221,7 +222,7 @@ void ImageExternalTextureVKImpeller::ProcessFrame(PaintContext& context,
     // is acquired from its producer's (foreign) queue family.
     const bool acquire_ownership = direct.buffer != sampled_hardware_buffer();
     auto texture =
-        IngestHardwareBuffer(direct.buffer, direct.color_space,
+        IngestHardwareBuffer(context, direct.buffer, direct.color_space,
                              acquire_ownership, std::move(acquire_fence));
     if (texture) {
       SetSampledHardwareBuffer(direct.buffer, std::move(texture),
@@ -248,7 +249,7 @@ void ImageExternalTextureVKImpeller::ProcessFrame(PaintContext& context,
   // its own reference.
   fml::ScopedCleanupClosure cleanup(
       [this, &hardware_buffer]() { CloseHardwareBuffer(hardware_buffer); });
-  if (IngestHardwareBuffer(AHardwareBufferFor(hardware_buffer),
+  if (IngestHardwareBuffer(context, AHardwareBufferFor(hardware_buffer),
                            /*color_space=*/-1,
                            /*acquire_ownership=*/false, fml::UniqueFD{})) {
     SetSampledHardwareBuffer(nullptr);
@@ -257,6 +258,7 @@ void ImageExternalTextureVKImpeller::ProcessFrame(PaintContext& context,
 
 std::shared_ptr<impeller::TextureVK>
 ImageExternalTextureVKImpeller::IngestHardwareBuffer(
+    const PaintContext& context,
     AHardwareBuffer* ahb,
     int color_space,
     bool acquire_ownership,
@@ -268,17 +270,18 @@ ImageExternalTextureVKImpeller::IngestHardwareBuffer(
       impeller::android::HardwareBuffer::GetSystemUniqueID(ahb);
   auto existing_image = image_lru_.FindImage(key, color_space);
   std::shared_ptr<impeller::TextureVK> texture;
-  if (existing_image != nullptr) {
-    // Cache hit: reuse the previously-constructed VkImage (same backing
-    // AHB memory, already transitioned to SHADER_READ_ONLY_OPTIMAL). The
-    // producer's new writes still need a fresh barrier, submitted below.
-    auto impeller_tex = existing_image->impeller_texture();
-    if (impeller_tex) {
-      texture = std::static_pointer_cast<impeller::TextureVK>(impeller_tex);
+  // This cache only holds images created below from TextureVK. Ask the
+  // current renderer for the backing texture without another cache lookup.
+  if (existing_image && context.aiks_context &&
+      context.aiks_context->IsValid()) {
+    if (const auto* image = existing_image->asImpellerImage()) {
+      texture = std::static_pointer_cast<impeller::TextureVK>(
+          image->GetImpellerTexture(context.aiks_context->GetContentContext()));
     }
   }
 
   if (texture == nullptr) {
+    existing_image.reset();
     auto hb_desc = impeller::android::HardwareBuffer::Describe(ahb);
     if (!hb_desc.has_value()) {
       return nullptr;
