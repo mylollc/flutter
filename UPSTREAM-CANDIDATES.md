@@ -27,6 +27,10 @@ The previous release branch ended at [d8cc72f](https://github.com/mylollc/flutte
 | `b4dfac0`, `8b604cd`, `62b672c` | Keep macOS field name/value, focused-field ancestry and the AppKit selector fix. Upstream supplies the shared restriction mapping (#190353). |
 | `71fc808`, `d8cc72f` | Keep the Windows shader cache directory API. The PR merge adds no separate behavior. |
 
+## Added on edr-3.50.3
+
+- OLYM-19887: carry the framework's `SemanticsRole` to embedders as `FlutterSemanticsNode2.role` (appended, so the struct stays ABI-compatible). The shared desktop bridge maps `dialog` and `alertDialog` to the AX dialog roles, so a dialog is no longer a plain group on macOS and Windows. macOS describes both as AppKit's localized "dialog", because AppKit calls every `AXGroup` a "group" whatever its subrole. VoiceOver then names a dialog by its label ("Add to Album, dialog"). Upstream candidate.
+
 ## Related history
 
 - The earlier `OlymWinEDRSupport` work was consolidated into the Windows patch. Check the EGL configuration for 8-bit shared handles separately from the window swap chain. The D3D11 color-space selection belongs in ANGLE.

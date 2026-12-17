@@ -5,6 +5,17 @@
 #include "flutter/shell/platform/embedder/embedder_semantics_update.h"
 
 namespace {
+// FlutterSemanticsNode2::role is the framework's role cast as it is, so the
+// two enums must keep the same values.
+static_assert(static_cast<int32_t>(flutter::SemanticsRole::kNone) ==
+              kFlutterSemanticsRoleNone);
+static_assert(static_cast<int32_t>(flutter::SemanticsRole::kDialog) ==
+              kFlutterSemanticsRoleDialog);
+static_assert(static_cast<int32_t>(flutter::SemanticsRole::kAlertDialog) ==
+              kFlutterSemanticsRoleAlertDialog);
+static_assert(static_cast<int32_t>(flutter::SemanticsRole::kSlider) ==
+              kFlutterSemanticsRoleSlider);
+
 FlutterCheckState ToFlutterCheckState(flutter::SemanticsCheckState state) {
   switch (state) {
     case flutter::SemanticsCheckState::kNone:
@@ -344,6 +355,7 @@ void EmbedderSemanticsUpdate2::AddNode(const SemanticsNode& node) {
       flags_.back().get(),
       node.headingLevel,
       node.identifier.c_str(),
+      static_cast<FlutterSemanticsRole>(node.role),
   });
 }
 
