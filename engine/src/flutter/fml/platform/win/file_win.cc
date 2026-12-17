@@ -25,10 +25,15 @@
 namespace fml {
 
 static std::string GetFullHandlePath(const fml::UniqueFD& handle) {
+  if (!handle.is_valid()) {
+    return {};
+  }
   wchar_t buffer[MAX_PATH] = {0};
   const DWORD buffer_size = ::GetFinalPathNameByHandle(
       handle.get(), buffer, MAX_PATH, FILE_NAME_NORMALIZED);
-  if (buffer_size == 0) {
+  // A result of MAX_PATH or more is the size the path needs, and the buffer
+  // holds no path.
+  if (buffer_size == 0 || buffer_size >= MAX_PATH) {
     return {};
   }
   return WideStringToUtf8({buffer, buffer_size});
@@ -53,8 +58,15 @@ static std::string GetAbsolutePath(const fml::UniqueFD& base_directory,
   if (IsAbsolutePath(subpath)) {
     path = subpath;
   } else {
+    // Without the base directory's path, \subpath would name a path at the
+    // root of the current drive. Return an empty path, which every caller
+    // fails to open.
+    std::string base_path = GetFullHandlePath(base_directory);
+    if (base_path.empty()) {
+      return {};
+    }
     std::stringstream stream;
-    stream << GetFullHandlePath(base_directory) << "\\" << subpath;
+    stream << base_path << "\\" << subpath;
     path = stream.str();
   }
   std::replace(path.begin(), path.end(), '/', '\\');
@@ -273,8 +285,10 @@ bool IsDirectory(const fml::UniqueFD& directory) {
 }
 
 bool IsDirectory(const fml::UniqueFD& base_directory, const char* path) {
-  return GetFileAttributesForUtf8Path(base_directory, path) &
-         FILE_ATTRIBUTE_DIRECTORY;
+  // INVALID_FILE_ATTRIBUTES has every bit set, FILE_ATTRIBUTE_DIRECTORY too.
+  DWORD attributes = GetFileAttributesForUtf8Path(base_directory, path);
+  return attributes != INVALID_FILE_ATTRIBUTES &&
+         (attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 bool IsFile(const std::string& path) {
@@ -412,7 +426,14 @@ bool WriteAtomically(const fml::UniqueFD& base_directory,
 }
 
 bool VisitFiles(const fml::UniqueFD& directory, const FileVisitor& visitor) {
-  std::string search_pattern = GetFullHandlePath(directory) + "\\*";
+  // Never search with an empty directory path: \* is the root of the
+  // current drive, and RemoveFilesInDirectory would then delete from there.
+  std::string directory_path = GetFullHandlePath(directory);
+  if (directory_path.empty()) {
+    FML_DLOG(ERROR) << "Can't get the directory's path.";
+    return true;  // continue to visit other files, as POSIX does
+  }
+  std::string search_pattern = directory_path + "\\*";
   WIN32_FIND_DATA find_file_data;
   HANDLE find_handle = ::FindFirstFile(Utf8ToWideString(search_pattern).c_str(),
                                        &find_file_data);
