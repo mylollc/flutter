@@ -283,6 +283,33 @@ TEST(AccessibilityBridgeTest, SwitchHasSwitchRole) {
   EXPECT_EQ(root_node->GetData().role, ax::mojom::Role::kSwitch);
 }
 
+TEST(AccessibilityBridgeTest, DialogRoleHasDialogRole) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+  std::vector<int32_t> children{1, 2};
+  FlutterSemanticsNode2 root = CreateSemanticsNode(0, "root", &children);
+  FlutterSemanticsNode2 dialog = CreateSemanticsNode(1, "Add to Album");
+  dialog.role = kFlutterSemanticsRoleDialog;
+  FlutterSemanticsNode2 alert = CreateSemanticsNode(2, "Delete?");
+  alert.role = kFlutterSemanticsRoleAlertDialog;
+
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+  bridge->AddFlutterSemanticsNodeUpdate(dialog);
+  bridge->AddFlutterSemanticsNodeUpdate(alert);
+  bridge->CommitUpdates();
+
+  auto root_node = bridge->GetFlutterPlatformNodeDelegateFromID(0).lock();
+  auto dialog_node = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
+  auto alert_node = bridge->GetFlutterPlatformNodeDelegateFromID(2).lock();
+  // A node without a role keeps the role its flags give.
+  EXPECT_EQ(root_node->GetData().role, ax::mojom::Role::kGroup);
+  EXPECT_EQ(dialog_node->GetData().role, ax::mojom::Role::kDialog);
+  EXPECT_EQ(dialog_node->GetData().GetStringAttribute(
+                ax::mojom::StringAttribute::kName),
+            "Add to Album");
+  EXPECT_EQ(alert_node->GetData().role, ax::mojom::Role::kAlertDialog);
+}
+
 TEST(AccessibilityBridgeTest, SliderHasSliderRole) {
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();
