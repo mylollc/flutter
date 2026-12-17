@@ -275,11 +275,18 @@ public class FlutterJNI {
    * Declares the app's HDR/SDR headroom for the onscreen extended-range (F16) surface. The
    * compositor maps the surface's [1.0, ratio] range onto the panel's available HDR headroom (API
    * 34+; ignored when extended-range brightness is unsupported). Values &lt; 1.0 are clamped to 1.0
-   * (SDR). Process-global: there is a single onscreen surface on Android.
+   * (SDR). The surface's buffers are labelled extended range only while the ratio is above 1.0.
+   * Process-global: there is a single onscreen surface on Android.
    */
   @UiThread
   public void setHdrHeadroom(double ratio) {
     nativeSetHdrHeadroom(ratio);
+    // The ratio and the buffer label it selects reach the compositor with the next presented
+    // frame. Ask for one, so a screen that is not repainting (a still grid after the app leaves an
+    // HDR photo) takes the new label now rather than at its next repaint.
+    if (isAttached()) {
+      nativeScheduleFrame(nativeShellHolderId);
+    }
   }
 
   /**

@@ -21,8 +21,10 @@ class HardwareBuffer;
 /// Declares the app's HDR/SDR headroom for the onscreen extended-range (F16)
 /// surface. SetContents passes it to
 /// `ASurfaceTransaction_setExtendedRangeBrightness` so the compositor maps the
-/// buffer's [1.0, ratio] range onto the panel's headroom. Values < 1.0 are
-/// clamped to 1.0 (SDR). Thread-safe; defaults to 1.0 until set.
+/// buffer's [1.0, ratio] range onto the panel's headroom, and labels the
+/// buffer `ADATASPACE_SCRGB` only while it is above 1.0 (`ADATASPACE_SRGB`
+/// otherwise). Values < 1.0 are clamped to 1.0 (SDR). Thread-safe; defaults
+/// to 1.0 until set.
 void SetExtendedRangeBrightnessRatio(float ratio);
 float GetExtendedRangeBrightnessRatio();
 
