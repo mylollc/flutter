@@ -649,8 +649,6 @@ TEST(FlutterPlatformNodeDelegateMac, DisabledControlsAreNotAccessibilityEnabled)
   [engine shutDownEngine];
 }
 
-}  // namespace flutter::testing
-
 TEST(FlutterPlatformNodeDelegateMac, DialogIsNamedAndDescribedAsADialog) {
   FlutterViewController* viewController = CreateTestViewController();
   FlutterEngine* engine = viewController.engine;
@@ -711,3 +709,5 @@ TEST(FlutterPlatformNodeDelegateMac, DialogIsNamedAndDescribedAsADialog) {
 
   [engine shutDownEngine];
 }
+
+}  // namespace flutter::testing
