@@ -286,6 +286,53 @@ typedef enum {
   kFlutterTristateFalse,
 } FlutterTristate;
 
+/// The role of a semantics node, as the framework's `SemanticsRole` states it
+/// (`dart:ui`). It tells a platform what a node is beyond what its flags say,
+/// such as a dialog.
+///
+///\warning The values must match the `SemanticsRole` enum in
+///         `lib/ui/semantics.dart` (and `flutter::SemanticsRole` in
+///         `lib/ui/semantics/semantics_node.h`).
+typedef enum {
+  /// The node has no particular role.
+  kFlutterSemanticsRoleNone = 0,
+  kFlutterSemanticsRoleTab = 1,
+  kFlutterSemanticsRoleTabBar = 2,
+  kFlutterSemanticsRoleTabPanel = 3,
+  /// A dialog: a window on top of the content that takes the user's input.
+  kFlutterSemanticsRoleDialog = 4,
+  /// An alert dialog: a dialog that tells the user something urgent.
+  kFlutterSemanticsRoleAlertDialog = 5,
+  kFlutterSemanticsRoleTable = 6,
+  kFlutterSemanticsRoleCell = 7,
+  kFlutterSemanticsRoleRow = 8,
+  kFlutterSemanticsRoleColumnHeader = 9,
+  kFlutterSemanticsRoleDragHandle = 10,
+  kFlutterSemanticsRoleSpinButton = 11,
+  kFlutterSemanticsRoleComboBox = 12,
+  kFlutterSemanticsRoleMenuBar = 13,
+  kFlutterSemanticsRoleMenu = 14,
+  kFlutterSemanticsRoleMenuItem = 15,
+  kFlutterSemanticsRoleMenuItemCheckbox = 16,
+  kFlutterSemanticsRoleMenuItemRadio = 17,
+  kFlutterSemanticsRoleList = 18,
+  kFlutterSemanticsRoleListItem = 19,
+  kFlutterSemanticsRoleForm = 20,
+  kFlutterSemanticsRoleTooltip = 21,
+  kFlutterSemanticsRoleLoadingSpinner = 22,
+  kFlutterSemanticsRoleProgressBar = 23,
+  kFlutterSemanticsRoleHotKey = 24,
+  kFlutterSemanticsRoleRadioGroup = 25,
+  kFlutterSemanticsRoleStatus = 26,
+  kFlutterSemanticsRoleAlert = 27,
+  kFlutterSemanticsRoleComplementary = 28,
+  kFlutterSemanticsRoleContentInfo = 29,
+  kFlutterSemanticsRoleMain = 30,
+  kFlutterSemanticsRoleNavigation = 31,
+  kFlutterSemanticsRoleRegion = 32,
+  kFlutterSemanticsRoleSlider = 33,
+} FlutterSemanticsRole;
+
 typedef enum {
   /// The semantics node does not have check state.
   kFlutterCheckStateNone,
@@ -1818,6 +1865,11 @@ typedef struct {
   /// This is usually used for UI testing with tools that work by querying the
   /// native accessibility, like UI Automator, XCUITest, or Appium.
   const char* identifier;
+  /// The role of this node, as the framework's `SemanticsRole` states it. For
+  /// example `kFlutterSemanticsRoleDialog` for a dialog, which an embedder
+  /// reports to the platform's accessibility API as a dialog, so a screen
+  /// reader announces it as one.
+  FlutterSemanticsRole role;
 } FlutterSemanticsNode2;
 
 /// `FlutterSemanticsCustomAction` ID used as a sentinel to signal the end of a

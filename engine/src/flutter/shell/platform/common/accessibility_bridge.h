@@ -183,6 +183,7 @@ class AccessibilityBridge
     std::vector<int32_t> custom_accessibility_actions;
     int32_t heading_level;
     std::string identifier;
+    FlutterSemanticsRole role;
   } SemanticsNode;
 
   // See FlutterSemanticsCustomAction in embedder.h

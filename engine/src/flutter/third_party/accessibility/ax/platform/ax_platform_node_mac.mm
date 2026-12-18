@@ -563,6 +563,14 @@ bool AlsoUseShowMenuActionForDefaultAction(const ui::AXNodeData& data) {
       // return [l10n_util::GetNSStringWithFixup(
       //     IDS_ACCNAME_DISCLOSURE_TRIANGLE_ROLE_DESCRIPTION) lowercaseString];
       return nil;
+    case ax::mojom::Role::kAlertDialog:
+    case ax::mojom::Role::kDialog:
+      // A dialog is an AXGroup with a dialog subrole, and AppKit describes
+      // every AXGroup as "group" whatever its subrole, so VoiceOver would say
+      // "Add to Album, group". Use AppKit's own (localized) description of a
+      // dialog window instead: "dialog".
+      return NSAccessibilityRoleDescription(NSAccessibilityWindowRole,
+                                            NSAccessibilityDialogSubrole);
     default:
       break;
   }

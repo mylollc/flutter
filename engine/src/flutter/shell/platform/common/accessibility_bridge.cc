@@ -314,6 +314,20 @@ void AccessibilityBridge::SetRoleFromFlutterUpdate(ui::AXNodeData& node_data,
                                                    const SemanticsNode& node) {
   const FlutterSemanticsFlags* flags = node.flags;
   FML_DCHECK(flags) << "SemanticsNode::flags must not be null";
+  // A dialog is a dialog to the platform too, so a screen reader names it as
+  // one when it opens ("Add to Album, dialog" on macOS; the framework's
+  // `Dialog` and `AlertDialog` give their node the role). Its flags alone
+  // would make it a plain group.
+  switch (node.role) {
+    case FlutterSemanticsRole::kFlutterSemanticsRoleDialog:
+      node_data.role = ax::mojom::Role::kDialog;
+      return;
+    case FlutterSemanticsRole::kFlutterSemanticsRoleAlertDialog:
+      node_data.role = ax::mojom::Role::kAlertDialog;
+      return;
+    default:
+      break;
+  }
   if (flags->is_button) {
     node_data.role = ax::mojom::Role::kButton;
     return;
@@ -641,6 +655,7 @@ AccessibilityBridge::FromFlutterSemanticsNode(
   if (flutter_node.identifier) {
     result.identifier = std::string(flutter_node.identifier);
   }
+  result.role = flutter_node.role;
   return result;
 }
 

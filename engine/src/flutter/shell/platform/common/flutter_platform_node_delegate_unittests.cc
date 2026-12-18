@@ -43,7 +43,7 @@ TEST(FlutterPlatformNodeDelegateTest, NodeDelegateHasUniqueId) {
 TEST(FlutterPlatformNodeDelegateTest, canPerfomActions) {
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   root.id = 0;
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
   flags.is_text_field = true;
@@ -92,7 +92,7 @@ TEST(FlutterPlatformNodeDelegateTest, canGetAXNode) {
   // Set up a flutter accessibility node.
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   root.id = 0;
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
   flags.is_text_field = true;
@@ -122,7 +122,7 @@ TEST(FlutterPlatformNodeDelegateTest, canCalculateBoundsCorrectly) {
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   root.id = 0;
   root.label = "root";
   root.hint = "";
@@ -140,7 +140,7 @@ TEST(FlutterPlatformNodeDelegateTest, canCalculateBoundsCorrectly) {
   root.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
-  FlutterSemanticsNode2 child1;
+  FlutterSemanticsNode2 child1 = {};
   child1.id = 1;
   child1.label = "child 1";
   child1.hint = "";
@@ -173,7 +173,7 @@ TEST(FlutterPlatformNodeDelegateTest, canCalculateOffScreenBoundsCorrectly) {
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   root.id = 0;
   root.label = "root";
   root.hint = "";
@@ -191,7 +191,7 @@ TEST(FlutterPlatformNodeDelegateTest, canCalculateOffScreenBoundsCorrectly) {
   root.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
-  FlutterSemanticsNode2 child1;
+  FlutterSemanticsNode2 child1 = {};
   child1.id = 1;
   child1.label = "child 1";
   child1.hint = "";
@@ -276,7 +276,7 @@ TEST(FlutterPlatformNodeDelegateTest, selfIsLowestPlatformAncestor) {
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   root.id = 0;
   root.label = "root";
   root.hint = "";
@@ -301,7 +301,7 @@ TEST(FlutterPlatformNodeDelegateTest, canGetFromNodeID) {
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   root.id = 0;
   root.label = "root";
   root.hint = "";
@@ -317,7 +317,7 @@ TEST(FlutterPlatformNodeDelegateTest, canGetFromNodeID) {
   root.identifier = "";
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
-  FlutterSemanticsNode2 child1;
+  FlutterSemanticsNode2 child1 = {};
   child1.id = 1;
   child1.label = "child 1";
   child1.hint = "";

@@ -37,7 +37,7 @@ TEST(FlutterPlatformNodeDelegateMac, Basics) {
   engine.semanticsEnabled = YES;
   auto bridge = viewController.accessibilityBridge.lock();
   // Initialize ax node data.
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
   root.id = 0;
   root.flags2 = &flags;
@@ -77,7 +77,7 @@ TEST(FlutterPlatformNodeDelegateMac, SelectableTextHasCorrectSemantics) {
   engine.semanticsEnabled = YES;
   auto bridge = viewController.accessibilityBridge.lock();
   // Initialize ax node data.
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{.is_text_field = true, .is_read_only = true};
   root.id = 0;
   root.flags2 = &flags;
@@ -121,7 +121,7 @@ TEST(FlutterPlatformNodeDelegateMac, SelectableTextWithoutSelectionReturnZeroRan
   engine.semanticsEnabled = YES;
   auto bridge = viewController.accessibilityBridge.lock();
   // Initialize ax node data.
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{.is_text_field = true, .is_read_only = true};
   root.id = 0;
   root.flags2 = &flags;
@@ -170,7 +170,7 @@ TEST(FlutterPlatformNodeDelegateMac, CanPerformAction) {
   engine.semanticsEnabled = YES;
   auto bridge = viewController.accessibilityBridge.lock();
   // Initialize ax node data.
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{};
   root.flags2 = &flags;
   root.id = 0;
@@ -187,7 +187,7 @@ TEST(FlutterPlatformNodeDelegateMac, CanPerformAction) {
   root.identifier = "";
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
-  FlutterSemanticsNode2 child1;
+  FlutterSemanticsNode2 child1 = {};
   FlutterSemanticsFlags child_flags = FlutterSemanticsFlags{};
   child1.flags2 = &child_flags;
   child1.id = 1;
@@ -251,7 +251,7 @@ TEST(FlutterPlatformNodeDelegateMac, TextFieldUsesFlutterTextField) {
 
   auto bridge = viewController.accessibilityBridge.lock();
   // Initialize ax node data.
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
   FlutterSemanticsFlags child_flags = FlutterSemanticsFlags{.is_text_field = true};
   root.id = 0;
@@ -276,7 +276,7 @@ TEST(FlutterPlatformNodeDelegateMac, TextFieldUsesFlutterTextField) {
   double rectSize = 50;
   double transformFactor = 0.5;
 
-  FlutterSemanticsNode2 child1;
+  FlutterSemanticsNode2 child1 = {};
   child1.id = 1;
   child1.flags2 = &child_flags;
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
@@ -490,7 +490,7 @@ TEST(FlutterPlatformNodeDelegateMac, ChangingFlagsUpdatesNativeViewAccessible) {
 
   auto bridge = viewController.accessibilityBridge.lock();
   // Initialize ax node data.
-  FlutterSemanticsNode2 root;
+  FlutterSemanticsNode2 root = {};
   root.id = 0;
   FlutterSemanticsFlags flags = FlutterSemanticsFlags{0};
   root.flags2 = &flags;
@@ -514,7 +514,7 @@ TEST(FlutterPlatformNodeDelegateMac, ChangingFlagsUpdatesNativeViewAccessible) {
   double rectSize = 50;
   double transformFactor = 0.5;
 
-  FlutterSemanticsNode2 child1;
+  FlutterSemanticsNode2 child1 = {};
   FlutterSemanticsFlags child_flags = FlutterSemanticsFlags{0};
   child1.flags2 = &child_flags;
   child1.id = 1;
@@ -645,6 +645,67 @@ TEST(FlutterPlatformNodeDelegateMac, DisabledControlsAreNotAccessibilityEnabled)
   EXPECT_TRUE([[disabled_checkbox accessibilityRole] isEqualToString:NSAccessibilityCheckBoxRole]);
   EXPECT_FALSE([disabled_checkbox isAccessibilityEnabled]);
   EXPECT_TRUE([disabled_checkbox isAccessibilitySelectorAllowed:@selector(accessibilityValue)]);
+
+  [engine shutDownEngine];
+}
+
+TEST(FlutterPlatformNodeDelegateMac, DialogIsNamedAndDescribedAsADialog) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  [viewController loadView];
+  engine.semanticsEnabled = YES;
+  auto bridge = viewController.accessibilityBridge.lock();
+
+  FlutterSemanticsFlags root_flags = FlutterSemanticsFlags{};
+  FlutterSemanticsFlags dialog_flags = FlutterSemanticsFlags{};
+  FlutterSemanticsFlags text_flags = FlutterSemanticsFlags{};
+  auto add_node = [&bridge](int32_t id, const char* label, FlutterSemanticsFlags* flags,
+                            FlutterSemanticsRole role, size_t child_count,
+                            const int32_t* children) {
+    FlutterSemanticsNode2 node = {};
+    node.id = id;
+    node.flags2 = flags;
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    node.actions = static_cast<FlutterSemanticsAction>(0);
+    node.text_selection_base = -1;
+    node.text_selection_extent = -1;
+    node.label = label;
+    node.hint = "";
+    node.value = "";
+    node.increased_value = "";
+    node.decreased_value = "";
+    node.tooltip = "";
+    node.child_count = child_count;
+    node.children_in_traversal_order = children;
+    node.custom_accessibility_actions_count = 0;
+    node.identifier = "";
+    node.rect = {0, 0, 100, 100};  // LTRB
+    node.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    node.role = role;
+    bridge->AddFlutterSemanticsNodeUpdate(node);
+  };
+  int32_t root_children[] = {1};
+  int32_t dialog_children[] = {2};
+  add_node(0, "", &root_flags, kFlutterSemanticsRoleNone, 1, root_children);
+  add_node(1, "Add to Album", &dialog_flags, kFlutterSemanticsRoleDialog, 1, dialog_children);
+  add_node(2, "Albums", &text_flags, kFlutterSemanticsRoleNone, 0, nullptr);
+  bridge->CommitUpdates();
+
+  // VoiceOver reads the name and the role description: "Add to Album, dialog".
+  id dialog = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock()->GetNativeViewAccessible();
+  ASSERT_NE(dialog, nil);
+  EXPECT_TRUE([[dialog accessibilityRole] isEqualToString:NSAccessibilityGroupRole]);
+  EXPECT_TRUE([[dialog accessibilitySubrole] isEqualToString:@"AXApplicationDialog"]);
+  EXPECT_TRUE([[dialog accessibilityRoleDescription]
+      isEqualToString:NSAccessibilityRoleDescription(NSAccessibilityWindowRole,
+                                                     NSAccessibilityDialogSubrole)]);
+  EXPECT_TRUE([[dialog accessibilityLabel] isEqualToString:@"Add to Album"]);
+
+  // A group without a role stays a plain group.
+  id root = bridge->GetFlutterPlatformNodeDelegateFromID(0).lock()->GetNativeViewAccessible();
+  ASSERT_NE(root, nil);
+  EXPECT_TRUE([[root accessibilityRole] isEqualToString:NSAccessibilityGroupRole]);
+  EXPECT_EQ([root accessibilitySubrole], nil);
 
   [engine shutDownEngine];
 }
