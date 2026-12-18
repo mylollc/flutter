@@ -75,6 +75,26 @@ class AccessibilityBridgeMac : public AccessibilityBridge {
                                              NSDictionary* user_info);
 
   //---------------------------------------------------------------------------
+  /// @brief      Asks VoiceOver to speak the given message, as a semantics
+  ///             announcement does.
+  /// @param[in]  message           The words to speak, must not be nil.
+  virtual void DispatchAnnouncement(NSString* message);
+
+  //---------------------------------------------------------------------------
+  /// @brief      Names the dialog keyboard focus has just moved into, the
+  ///             way VoiceOver names a dialog window when it opens ("Add to
+  ///             Album, dialog").
+  ///
+  ///             A Flutter dialog is a group inside the Flutter view, not a
+  ///             window. When focus moves into it, VoiceOver names only the
+  ///             view ("In <app>, group") and then the focused control, never
+  ///             the dialog. So once per dialog the focus enters from outside
+  ///             it, this announces the dialog's name and role description.
+  ///             Focus moving within the same dialog announces nothing.
+  /// @param[in]  focused           The node that now has keyboard focus.
+  void AnnounceDialogEnteredByFocus(const ui::AXNode& focused);
+
+  //---------------------------------------------------------------------------
   /// @brief      Whether the given event is in current pending events.
   /// @param[in]  event_type        The event to look up.
   bool HasPendingEvent(ui::AXEventGenerator::Event event) const;
@@ -89,6 +109,10 @@ class AccessibilityBridgeMac : public AccessibilityBridge {
 
   __weak FlutterEngine* flutter_engine_;
   __weak FlutterViewController* view_controller_;
+
+  // The dialog that holds keyboard focus, or kInvalidAXID when focus is
+  // outside every dialog. Set by AnnounceDialogEnteredByFocus.
+  ui::AXNode::AXID focused_dialog_id_ = ui::AXNode::kInvalidAXID;
 
   FML_DISALLOW_COPY_AND_ASSIGN(AccessibilityBridgeMac);
 };
