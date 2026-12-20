@@ -6,6 +6,7 @@
 
 #include <d3d10.h>
 
+#include <atomic>
 #include <string_view>
 #include <vector>
 
@@ -46,14 +47,46 @@ void AppendMaxFeatureLevel(std::optional<D3DFeatureLevel> max_feature_level,
   attributes.push_back(static_cast<EGLint>(max_feature_level->major));
   attributes.push_back(EGL_PLATFORM_ANGLE_MAX_VERSION_MINOR_ANGLE);
   attributes.push_back(static_cast<EGLint>(max_feature_level->minor));
+}
 
-  // ANGLE caches displays per process, keyed on a fixed set of attributes
-  // that does not include the feature level cap. Add a key based on the
-  // feature level to prevent incorrect cache hits for displays that have
-  // different feature levels.
+// The next |Manager| instance's number, for its display key.
+std::atomic<EGLint> next_display_instance{1};
+
+// ANGLE caches displays per process, keyed on a fixed set of attributes that
+// includes neither the feature level cap nor the D3D adapter's LUID. Without a
+// key of their own, all the Managers in the process (one per engine: a
+// plugin's second window, such as desktop_multi_window's, runs an engine of
+// its own) get one display, and with it one D3D11 device and one ANGLE
+// rx::StateManager11 for all their contexts.
+//
+// That is no longer safe. ANGLE's EGL calls only take a per-display mutex
+// now, so they no longer exclude GL calls on other threads (see
+// |EnableMultithreadProtection|). One engine's eglMakeCurrent (its view's
+// vsync setup on the platform thread as it starts, then each frame on its
+// raster thread) can run inside another engine's GL call on that engine's
+// raster thread. StateManager11::onMakeCurrent drops the cached draw
+// framebuffer the call is using, and Framebuffer11::markAttachmentsDirty
+// then reads it as null: the process dies as the second window's engine
+// starts.
+//
+// So each Manager asks for a display of its own: a key unique to the
+// instance, with the feature level cap in its last two decimal digits so that
+// displays with different caps still get different keys. Textures still reach
+// another engine through DXGI shared handles, which each display opens on its
+// own device.
+EGLint MakeDisplayKey(EGLint instance,
+                      std::optional<D3DFeatureLevel> max_feature_level) {
+  const EGLint feature_level =
+      max_feature_level.has_value()
+          ? static_cast<EGLint>(max_feature_level->major * 10 +
+                                max_feature_level->minor)
+          : 0;
+  return instance * 100 + feature_level;
+}
+
+void AppendDisplayKey(EGLint display_key, std::vector<EGLint>& attributes) {
   attributes.push_back(EGL_PLATFORM_ANGLE_DISPLAY_KEY_ANGLE);
-  attributes.push_back(static_cast<EGLint>(max_feature_level->major * 10 +
-                                           max_feature_level->minor));
+  attributes.push_back(display_key);
 }
 
 }  // namespace
@@ -137,6 +170,10 @@ bool Manager::InitializeDisplay(
   // copy or multisample resolve.
   const bool request_present_path_fast = !allow_inverted_surface;
 
+  // This Manager's own display (see |MakeDisplayKey|).
+  const EGLint instance = next_display_instance.fetch_add(1);
+  const EGLint display_key = MakeDisplayKey(instance, max_feature_level);
+
   // Builds the preferred display attributes, which request ANGLE's D3D11
   // renderer. eglInitialize will only succeed with these attributes if the
   // hardware supports D3D11 Feature Level 10_0+.
@@ -168,6 +205,7 @@ bool Manager::InitializeDisplay(
     }
 
     AppendMaxFeatureLevel(max_feature_level, attributes);
+    AppendDisplayKey(display_key, attributes);
 
     attributes.push_back(EGL_NONE);
     return attributes;
@@ -184,7 +222,7 @@ bool Manager::InitializeDisplay(
 
   // These are used to request ANGLE's D3D11 renderer, with D3D11 Feature
   // Level 9_3.
-  const EGLint d3d11_fl_9_3_display_attributes[] = {
+  std::vector<EGLint> d3d11_fl_9_3_display_attributes = {
       EGL_PLATFORM_ANGLE_TYPE_ANGLE,
       EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
       EGL_PLATFORM_ANGLE_MAX_VERSION_MAJOR_ANGLE,
@@ -193,8 +231,10 @@ bool Manager::InitializeDisplay(
       3,
       EGL_PLATFORM_ANGLE_ENABLE_AUTOMATIC_TRIM_ANGLE,
       EGL_TRUE,
-      EGL_NONE,
   };
+  AppendDisplayKey(MakeDisplayKey(instance, D3DFeatureLevel{9, 3}),
+                   d3d11_fl_9_3_display_attributes);
+  d3d11_fl_9_3_display_attributes.push_back(EGL_NONE);
 
   // These attributes request D3D11 WARP (software rendering fallback) in case
   // hardware-backed D3D11 is unavailable.
@@ -205,6 +245,7 @@ bool Manager::InitializeDisplay(
       EGL_TRUE,
   };
   AppendMaxFeatureLevel(max_feature_level, d3d11_warp_display_attributes);
+  AppendDisplayKey(display_key, d3d11_warp_display_attributes);
   d3d11_warp_display_attributes.push_back(EGL_NONE);
 
   std::vector<const EGLint*> display_attributes_configs;
@@ -215,7 +256,7 @@ bool Manager::InitializeDisplay(
         d3d11_display_attributes_with_luid.data());
   }
   display_attributes_configs.push_back(d3d11_display_attributes.data());
-  display_attributes_configs.push_back(d3d11_fl_9_3_display_attributes);
+  display_attributes_configs.push_back(d3d11_fl_9_3_display_attributes.data());
   display_attributes_configs.push_back(d3d11_warp_display_attributes.data());
 
   PFNEGLGETPLATFORMDISPLAYEXTPROC egl_get_platform_display_EXT =
@@ -460,11 +501,9 @@ void Manager::CleanUp() {
   resource_context_.reset();
 
   if (display_ != EGL_NO_DISPLAY) {
-    // Display is reused between instances so only terminate display
-    // if destroying last instance
-    if (instance_count_ == 1) {
-      ::eglTerminate(display_);
-    }
+    // The display is this instance's own (see |MakeDisplayKey|), so
+    // terminating it leaves other engines' displays alone.
+    ::eglTerminate(display_);
     display_ = EGL_NO_DISPLAY;
   }
 }
