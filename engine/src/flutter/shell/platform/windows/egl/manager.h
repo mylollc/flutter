@@ -20,6 +20,7 @@
 #include <wrl/client.h>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "flutter/fml/macros.h"
 #include "flutter/shell/platform/windows/egl/context.h"
@@ -186,6 +187,16 @@ class Manager {
 
   // EGL representation of native display.
   EGLDisplay display_ = EGL_NO_DISPLAY;
+
+  // The instance number in this Manager's display keys, or 0 before it has
+  // one. See |InitializeDisplay|.
+  EGLint display_instance_ = 0;
+
+  // What, besides their keys, decides the attributes of the displays this
+  // Manager asks ANGLE for: whether it requests present path fast, the GPU's
+  // LUID and the feature level cap. Its instance number goes back only to a
+  // Manager that asks for the same.
+  std::vector<EGLint> display_request_;
 
   // EGL framebuffer configuration used for the main Flutter render
   // context (F16 when available, else RGBA8 — same config as
