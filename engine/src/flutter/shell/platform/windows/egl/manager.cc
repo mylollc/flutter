@@ -6,8 +6,9 @@
 
 #include <d3d10.h>
 
-#include <atomic>
+#include <mutex>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "flutter/fml/logging.h"
@@ -49,9 +50,6 @@ void AppendMaxFeatureLevel(std::optional<D3DFeatureLevel> max_feature_level,
   attributes.push_back(static_cast<EGLint>(max_feature_level->minor));
 }
 
-// The next |Manager| instance's number, for its display key.
-std::atomic<EGLint> next_display_instance{1};
-
 // ANGLE caches displays per process, keyed on a fixed set of attributes that
 // includes neither the feature level cap nor the D3D adapter's LUID. Without a
 // key of their own, all the Managers in the process (one per engine: a
@@ -69,11 +67,11 @@ std::atomic<EGLint> next_display_instance{1};
 // then reads it as null: the process dies as the second window's engine
 // starts.
 //
-// So each Manager asks for a display of its own: a key unique to the
-// instance, with the feature level cap in its last two decimal digits so that
-// displays with different caps still get different keys. Textures still reach
-// another engine through DXGI shared handles, which each display opens on its
-// own device.
+// So each Manager asks for a display of its own: a key that no other live
+// Manager holds (see |AcquireDisplayInstance|), with the feature level cap in
+// its last two decimal digits so that displays with different caps still get
+// different keys. Textures still reach another engine through DXGI shared
+// handles, which each display opens on its own device.
 EGLint MakeDisplayKey(EGLint instance,
                       std::optional<D3DFeatureLevel> max_feature_level) {
   const EGLint feature_level =
@@ -87,6 +85,61 @@ EGLint MakeDisplayKey(EGLint instance,
 void AppendDisplayKey(EGLint display_key, std::vector<EGLint>& attributes) {
   attributes.push_back(EGL_PLATFORM_ANGLE_DISPLAY_KEY_ANGLE);
   attributes.push_back(display_key);
+}
+
+// The display instance numbers that no live Manager holds, each with the
+// request it was last used for (see |Manager::display_request_|), and the
+// next new number.
+struct DisplayInstances {
+  std::mutex mutex;
+  EGLint next = 1;
+  std::vector<std::pair<std::vector<EGLint>, EGLint>> released;
+};
+
+DisplayInstances& GetDisplayInstances() {
+  static DisplayInstances* instances = new DisplayInstances();
+  return *instances;
+}
+
+// Takes a display instance number for a Manager with |request|: one that a
+// Manager with the same request gave back, else a new one.
+//
+// A Manager's display outlives it whenever ANGLE puts its eglTerminate off,
+// which it does while one of the display's contexts is still current on some
+// thread. That is the usual case. With Skia, the IO thread ends with the
+// resource context still current: the Skia GL embedder surface never releases
+// it (it has no |ReleaseResourceContext|), and ANGLE, linked statically, never
+// learns that the thread ended. The display then keeps its D3D11 device until
+// the process exits.
+//
+// Reusing the number hands that display to the next Manager: eglInitialize on
+// a display whose terminate was put off cancels the terminate and keeps its
+// device. A display that did terminate is made afresh. Either way, the process
+// never holds more displays than it had Managers alive at once, rather than
+// one more device for each window that is opened and closed.
+//
+// An initialized display keeps the attributes it was made with, so a number
+// goes back only to a Manager with the same request.
+EGLint AcquireDisplayInstance(const std::vector<EGLint>& request) {
+  DisplayInstances& instances = GetDisplayInstances();
+  std::lock_guard<std::mutex> lock(instances.mutex);
+  for (auto it = instances.released.begin(); it != instances.released.end();
+       ++it) {
+    if (it->first == request) {
+      const EGLint instance = it->second;
+      instances.released.erase(it);
+      return instance;
+    }
+  }
+  return instances.next++;
+}
+
+// Gives |instance| back once its Manager has terminated its displays, for the
+// next Manager with the same |request|.
+void ReleaseDisplayInstance(EGLint instance, std::vector<EGLint> request) {
+  DisplayInstances& instances = GetDisplayInstances();
+  std::lock_guard<std::mutex> lock(instances.mutex);
+  instances.released.emplace_back(std::move(request), instance);
 }
 
 }  // namespace
@@ -170,9 +223,18 @@ bool Manager::InitializeDisplay(
   // copy or multisample resolve.
   const bool request_present_path_fast = !allow_inverted_surface;
 
-  // This Manager's own display (see |MakeDisplayKey|).
-  const EGLint instance = next_display_instance.fetch_add(1);
-  const EGLint display_key = MakeDisplayKey(instance, max_feature_level);
+  // This Manager's own displays (see |MakeDisplayKey|), under an instance
+  // number taken for what decides their attributes besides the key.
+  display_request_ = {
+      request_present_path_fast,
+      luid.has_value(),
+      luid.has_value() ? static_cast<EGLint>(luid->HighPart) : 0,
+      luid.has_value() ? static_cast<EGLint>(luid->LowPart) : 0,
+  };
+  AppendMaxFeatureLevel(max_feature_level, display_request_);
+  display_instance_ = AcquireDisplayInstance(display_request_);
+  const EGLint display_key =
+      MakeDisplayKey(display_instance_, max_feature_level);
 
   // Builds the preferred display attributes, which request ANGLE's D3D11
   // renderer. eglInitialize will only succeed with these attributes if the
@@ -232,7 +294,7 @@ bool Manager::InitializeDisplay(
       EGL_PLATFORM_ANGLE_ENABLE_AUTOMATIC_TRIM_ANGLE,
       EGL_TRUE,
   };
-  AppendDisplayKey(MakeDisplayKey(instance, D3DFeatureLevel{9, 3}),
+  AppendDisplayKey(MakeDisplayKey(display_instance_, D3DFeatureLevel{9, 3}),
                    d3d11_fl_9_3_display_attributes);
   d3d11_fl_9_3_display_attributes.push_back(EGL_NONE);
 
@@ -501,10 +563,18 @@ void Manager::CleanUp() {
   resource_context_.reset();
 
   if (display_ != EGL_NO_DISPLAY) {
-    // The display is this instance's own (see |MakeDisplayKey|), so
-    // terminating it leaves other engines' displays alone.
+    // The display is this Manager's own (see |MakeDisplayKey|), so
+    // terminating it leaves other engines' displays alone. On Skia, ANGLE
+    // puts the terminate off and the display keeps its D3D11 device; the next
+    // Manager that takes this instance number takes the display over (see
+    // |AcquireDisplayInstance|).
     ::eglTerminate(display_);
     display_ = EGL_NO_DISPLAY;
+  }
+
+  if (display_instance_ != 0) {
+    ReleaseDisplayInstance(display_instance_, std::move(display_request_));
+    display_instance_ = 0;
   }
 }
 
