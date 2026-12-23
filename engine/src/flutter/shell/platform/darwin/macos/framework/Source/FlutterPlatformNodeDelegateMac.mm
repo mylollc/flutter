@@ -76,6 +76,13 @@ gfx::NativeViewAccessible FlutterPlatformNodeDelegateMac::GetParent() {
     NSCAssert(view_controller_.viewLoaded, @"Flutter view must be loaded");
     return view_controller_.flutterView;
   }
+  if ([parent isKindOfClass:[FlutterTextField class]]) {
+    // This node is a control inside a text field. AppKit leaves the field's
+    // view out of the accessibility tree and shows its cell in its place, so
+    // the cell is the parent. With the view, the control reported the element
+    // around the field as its parent, which does not list it.
+    return ((FlutterTextField*)parent).cell;
+  }
   return parent;
 }
 
