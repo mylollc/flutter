@@ -396,6 +396,113 @@ TEST(FlutterPlatformNodeDelegateMac, KeyboardFocusOnTextFieldStartsEditing) {
   [engine shutDownEngine];
 }
 
+// A control inside a text field (a clear button) is a child of the field's
+// semantics node. AppKit shows the FlutterTextField's cell in the accessibility
+// tree in place of the view, so the cell lists the control among its children
+// and finds it in a hit test, and the control names the cell as its parent.
+// Before, the field reported no children and VoiceOver could not reach the
+// button.
+TEST(FlutterPlatformNodeDelegateMac, TextFieldListsTheControlInsideIt) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  [viewController loadView];
+
+  NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                                 styleMask:NSBorderlessWindowMask
+                                                   backing:NSBackingStoreBuffered
+                                                     defer:NO];
+  window.contentView = viewController.view;
+  engine.semanticsEnabled = YES;
+
+  auto bridge = viewController.accessibilityBridge.lock();
+  FlutterSemanticsFlags root_flags = FlutterSemanticsFlags{};
+  FlutterSemanticsFlags field_flags = FlutterSemanticsFlags{.is_text_field = true};
+  FlutterSemanticsFlags button_flags = FlutterSemanticsFlags{.is_button = true};
+
+  FlutterSemanticsNode2 root = {};
+  root.id = 0;
+  root.flags2 = &root_flags;
+  root.label = "root";
+  root.hint = "";
+  root.value = "";
+  root.increased_value = "";
+  root.decreased_value = "";
+  root.tooltip = "";
+  root.child_count = 1;
+  int32_t root_children[] = {1};
+  root.children_in_traversal_order = root_children;
+  root.custom_accessibility_actions_count = 0;
+  root.identifier = "";
+  root.rect = {0, 0, 200, 100};  // LTRB
+  root.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+
+  FlutterSemanticsNode2 field = {};
+  field.id = 1;
+  field.flags2 = &field_flags;
+  field.label = "Title";
+  field.hint = "";
+  field.value = "Opera House";
+  field.increased_value = "";
+  field.decreased_value = "";
+  field.tooltip = "";
+  field.text_selection_base = -1;
+  field.text_selection_extent = -1;
+  field.child_count = 1;
+  int32_t field_children[] = {2};
+  field.children_in_traversal_order = field_children;
+  field.custom_accessibility_actions_count = 0;
+  field.identifier = "";
+  field.rect = {0, 0, 200, 40};  // LTRB
+  field.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(field);
+
+  FlutterSemanticsNode2 button = {};
+  button.id = 2;
+  button.flags2 = &button_flags;
+  button.actions = kFlutterSemanticsActionTap;
+  button.label = "Clear Title";
+  button.hint = "";
+  button.value = "";
+  button.increased_value = "";
+  button.decreased_value = "";
+  button.tooltip = "";
+  button.text_selection_base = -1;
+  button.text_selection_extent = -1;
+  button.child_count = 0;
+  button.custom_accessibility_actions_count = 0;
+  button.identifier = "";
+  button.rect = {0, 0, 40, 40};  // LTRB
+  button.transform = {1, 0, 160, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(button);
+
+  bridge->CommitUpdates();
+
+  auto field_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
+  auto button_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(2).lock();
+  id native_field = field_delegate->GetNativeViewAccessible();
+  id native_button = button_delegate->GetNativeViewAccessible();
+  ASSERT_TRUE([native_field isKindOfClass:[FlutterTextField class]]);
+
+  // The root's element lists the field once, as its cell.
+  id field_element = ((FlutterTextField*)native_field).cell;
+  id native_root =
+      bridge->GetFlutterPlatformNodeDelegateFromID(0).lock()->GetNativeViewAccessible();
+  EXPECT_TRUE([[native_root accessibilityChildren] isEqualToArray:@[ field_element ]]);
+
+  EXPECT_TRUE([[field_element accessibilityChildren] isEqualToArray:@[ native_button ]]);
+  EXPECT_TRUE([[native_button accessibilityRole] isEqualToString:NSAccessibilityButtonRole]);
+  EXPECT_TRUE([[native_button accessibilityLabel] isEqualToString:@"Clear Title"]);
+  EXPECT_EQ([native_button accessibilityParent], field_element);
+
+  NSRect button_frame = [native_button accessibilityFrame];
+  EXPECT_FALSE(NSIsEmptyRect(button_frame));
+  NSPoint on_button = NSMakePoint(NSMidX(button_frame), NSMidY(button_frame));
+  EXPECT_EQ([field_element accessibilityHitTest:on_button], native_button);
+
+  [engine shutDownEngine];
+}
+
 // A disabled (but otherwise editable) text field must be exposed as static text
 // rather than a `FlutterTextField`. This exercises the `!IsReadOnlyOrDisabled()`
 // guard in `Init`: the `GetData()` override rewrites the role to `kStaticText`,

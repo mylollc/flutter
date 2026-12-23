@@ -12,6 +12,16 @@
 #include "flutter/third_party/accessibility/gfx/geometry/rect_conversions.h"
 #include "flutter/third_party/accessibility/gfx/mac/coordinate_conversion.h"
 
+@interface FlutterTextField ()
+
+/**
+ * The accessibility elements of the semantics node's children: the controls
+ * inside the field, such as a clear button.
+ */
+- (NSArray*)semanticsChildren;
+
+@end
+
 #pragma mark - FlutterTextFieldCell
 /**
  * A convenient class that can be used to set a custom field editor for an
@@ -25,20 +35,25 @@
 /**
  * Initializes the NSCell for the input NSTextField.
  */
-- (instancetype)initWithTextField:(NSTextField*)textField fieldEditor:(NSTextView*)editor;
+- (instancetype)initWithTextField:(FlutterTextField*)textField fieldEditor:(NSTextView*)editor;
 
 @end
 
 @implementation FlutterTextFieldCell {
   NSTextView* _editor;
+  // The field this cell belongs to. NSCell's controlView does not keep it
+  // alive or clear itself, and an accessibility client can hold on to a cell
+  // after its field is gone.
+  __weak FlutterTextField* _field;
 }
 
 #pragma mark - Private
 
-- (instancetype)initWithTextField:(NSTextField*)textField fieldEditor:(NSTextView*)editor {
+- (instancetype)initWithTextField:(FlutterTextField*)textField fieldEditor:(NSTextView*)editor {
   self = [super initTextCell:textField.stringValue];
   if (self) {
     _editor = editor;
+    _field = textField;
     [self setControlView:textField];
     // Read-only text fields are sent to the mac embedding as static
     // text. This text field must be editable and selectable at this
@@ -53,6 +68,42 @@
 
 - (NSTextView*)fieldEditorForView:(NSView*)controlView {
   return _editor;
+}
+
+#pragma mark - NSAccessibilityProtocol
+
+// AppKit leaves an NSTextField itself out of the accessibility tree and shows
+// its cell in its place, so the cell is the element that has the field's
+// children: the controls inside the field (a clear button, a date field's
+// calendar button), which are children of the field's semantics node. NSCell
+// knows nothing of them. Without this override macOS was told that the field
+// has no children, and VoiceOver could not reach them.
+//
+// This is not an override on the FlutterTextField, because AppKit reads that
+// view's children to find the cell.
+- (NSArray*)accessibilityChildren {
+  NSArray* cellChildren = [super accessibilityChildren];
+  NSArray* semanticsChildren = [_field semanticsChildren];
+  if (semanticsChildren.count == 0) {
+    return cellChildren;
+  }
+  return cellChildren ? [cellChildren arrayByAddingObjectsFromArray:semanticsChildren]
+                      : semanticsChildren;
+}
+
+// The element at a point (VoiceOver following the mouse, Accessibility
+// Inspector) is the control inside the field when the point is on one.
+- (id)accessibilityHitTest:(NSPoint)point {
+  NSArray* semanticsChildren = [_field semanticsChildren];
+  for (id child in [semanticsChildren reverseObjectEnumerator]) {
+    if (!NSPointInRect(point, [child accessibilityFrame])) {
+      continue;
+    }
+    if (id hit = [child accessibilityHitTest:point]) {
+      return hit;
+    }
+  }
+  return [super accessibilityHitTest:point];
 }
 
 @end
@@ -188,6 +239,21 @@
 
 - (void)setPlatformNode:(flutter::FlutterTextPlatformNode*)node {
   _node = node;
+}
+
+- (NSArray*)semanticsChildren {
+  if (!_node) {
+    return @[];
+  }
+  NSMutableArray* children = [NSMutableArray array];
+  ui::AXPlatformNodeDelegate* delegate = _node->GetDelegate();
+  for (int i = 0; i < delegate->GetChildCount(); i++) {
+    gfx::NativeViewAccessible child = delegate->ChildAtIndex(i);
+    if (child) {
+      [children addObject:child];
+    }
+  }
+  return NSAccessibilityUnignoredChildren(children);
 }
 
 #pragma mark - NSObject
