@@ -5,6 +5,8 @@
 #ifndef FLUTTER_SHELL_PLATFORM_LINUX_FL_SETTINGS_PORTAL_H_
 #define FLUTTER_SHELL_PLATFORM_LINUX_FL_SETTINGS_PORTAL_H_
 
+#include <gio/gio.h>
+
 #include "flutter/shell/platform/linux/fl_settings.h"
 
 G_BEGIN_DECLS
@@ -18,6 +20,12 @@ G_DECLARE_FINAL_TYPE(FlSettingsPortal,
 /**
  * FlSettingsPortal:
  * #FlSettingsPortal reads settings from the XDG desktop portal.
+ *
+ * The portal is a separate process that can take seconds to start or to answer,
+ * so it is never waited for: each setting has its default value until the
+ * portal answers, and then #FlSettings::changed is emitted.
+ *
+ * If the portal can't be reached the GNOME desktop settings are used instead.
  */
 
 /**
@@ -42,17 +50,23 @@ FlSettingsPortal* fl_settings_portal_new_with_values(GVariantDict* values);
 /**
  * fl_settings_portal_start:
  * @portal: an #FlSettingsPortal.
- * @error: (allow-none): #GError location to store the error occurring, or
- * %NULL. If `error` is not %NULL, `*error` must be initialized (typically
- * %NULL, but an error from a previous call using GLib error handling is
- * explicitly valid).
  *
- * Reads the current settings and starts monitoring for changes in the desktop
- * portal settings.
- *
- * Returns: %TRUE on success, or %FALSE if the portal is not available.
+ * Connects to the desktop portal, reads the current settings and starts
+ * monitoring for changes. Returns immediately; the settings are applied from
+ * the main loop as they arrive.
  */
-gboolean fl_settings_portal_start(FlSettingsPortal* portal, GError** error);
+void fl_settings_portal_start(FlSettingsPortal* portal);
+
+/**
+ * fl_settings_portal_start_with_proxy:
+ * @portal: an #FlSettingsPortal.
+ * @proxy: a #GDBusProxy for the org.freedesktop.portal.Settings interface.
+ *
+ * Does the work of fl_settings_portal_start() with a proxy that is already
+ * connected. Used by fl_settings_portal_start() and for testing.
+ */
+void fl_settings_portal_start_with_proxy(FlSettingsPortal* portal,
+                                         GDBusProxy* proxy);
 
 G_END_DECLS
 
