@@ -51,7 +51,9 @@ struct _FlSettingsInterface {
 /**
  * fl_settings_new:
  *
- * Creates a new settings instance.
+ * Creates a new settings instance. This doesn't wait for the desktop: settings
+ * that have to be asked for have default values until #FlSettings::changed is
+ * emitted.
  *
  * Returns: a new #FlSettings.
  */
