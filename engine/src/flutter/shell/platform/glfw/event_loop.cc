@@ -73,9 +73,11 @@ void EventLoop::WaitForEvents(std::chrono::nanoseconds max_wait) {
 
 EventLoop::TaskTimePoint EventLoop::TimePointFromFlutterTime(
     uint64_t flutter_target_time_nanos) {
-  const auto now = TaskTimePoint::clock::now();
+  // Read the engine's clock before the task clock, so that a preemption between
+  // the two reads makes the task run late, never before its target time.
   const int64_t flutter_duration =
       flutter_target_time_nanos - FlutterEngineGetCurrentTime();
+  const auto now = TaskTimePoint::clock::now();
   return now + std::chrono::nanoseconds(flutter_duration);
 }
 

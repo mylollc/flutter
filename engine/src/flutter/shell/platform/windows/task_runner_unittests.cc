@@ -44,6 +44,40 @@ class MockTaskRunner : public TaskRunner {
 uint64_t MockGetCurrentTime() {
   return 10000;
 }
+
+// The time that both clocks of FakeTimeTaskRunner read, in nanoseconds, and how
+// far each read moves it forward, as if the thread was preempted right after.
+uint64_t g_fake_time = 0;
+uint64_t g_pause_after_read = 0;
+
+uint64_t ReadFakeTime() {
+  const uint64_t time = g_fake_time;
+  g_fake_time += g_pause_after_read;
+  return time;
+}
+
+class FakeTimeTaskRunner : public TaskRunner {
+ public:
+  explicit FakeTimeTaskRunner(const TaskExpiredCallback& on_task_expired)
+      : TaskRunner(ReadFakeTime, on_task_expired) {}
+
+  virtual bool RunsTasksOnCurrentThread() const override { return true; }
+
+ protected:
+  virtual void WakeUp() override {
+    // Do nothing to avoid processing tasks immediately after the tasks is
+    // posted.
+  }
+
+  virtual TaskTimePoint GetCurrentTimeForTask() const override {
+    return TaskTimePoint(
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::nanoseconds(ReadFakeTime())));
+  }
+
+ private:
+  FML_DISALLOW_COPY_AND_ASSIGN(FakeTimeTaskRunner);
+};
 }  // namespace
 
 TEST(TaskRunnerTest, MaybeExecuteTaskWithExactOrder) {
@@ -90,6 +124,32 @@ TEST(TaskRunnerTest, MaybeExecuteTaskOnlyExpired) {
 
   std::set<uint64_t> only_task_expired_before_now{task_expired_before_now};
   EXPECT_EQ(executed_task, only_task_expired_before_now);
+}
+
+// A vsync task that runs before its frame's start time aborts a debug engine
+// in VsyncWaiter::FireCallback (OLYM-23692).
+TEST(TaskRunnerTest, PauseBetweenClockReadsDoesNotRunFlutterTaskEarly) {
+  constexpr uint64_t kPostTime = 10000;
+  constexpr uint64_t kTargetTime = 20000;
+  constexpr uint64_t kPause = 1000;
+
+  int executed_task_count = 0;
+  FakeTimeTaskRunner runner(
+      [&executed_task_count](const FlutterTask*) { executed_task_count++; });
+
+  g_fake_time = kPostTime;
+  g_pause_after_read = kPause;
+  runner.PostFlutterTask(FlutterTask{nullptr, 1}, kTargetTime);
+  g_pause_after_read = 0;
+
+  g_fake_time = kTargetTime - 1;
+  runner.ProcessTasks();
+  EXPECT_EQ(executed_task_count, 0);
+
+  // The pause may delay the task, by no more than its own length.
+  g_fake_time = kTargetTime + kPause;
+  runner.ProcessTasks();
+  EXPECT_EQ(executed_task_count, 1);
 }
 
 TEST(TaskRunnerTest, TimerThreadDoesNotCancelEarlierScheduledTasks) {

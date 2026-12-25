@@ -73,8 +73,13 @@ std::chrono::nanoseconds TaskRunner::ProcessTasks() {
 
 TaskRunner::TaskTimePoint TaskRunner::TimePointFromFlutterTime(
     uint64_t flutter_target_time_nanos) const {
-  const auto now = GetCurrentTimeForTask();
+  // Read the engine's clock before the task clock. The thread can be preempted
+  // between the two reads, and the length of that pause goes into the result.
+  // In this order the task runs that much late, which is harmless. In the other
+  // order it runs that much early: a vsync task then fires before its frame's
+  // start time, and VsyncWaiter::FireCallback aborts a debug engine.
   const auto flutter_duration = flutter_target_time_nanos - get_current_time_();
+  const auto now = GetCurrentTimeForTask();
   return now + std::chrono::nanoseconds(flutter_duration);
 }
 
