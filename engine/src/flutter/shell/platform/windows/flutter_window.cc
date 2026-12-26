@@ -29,7 +29,13 @@ constexpr int base_dpi = 96;
 static const int kMinTouchDeviceId = 0;
 static const int kMaxTouchDeviceId = 128;
 
-static const int kLinesPerScrollWindowsDefault = 3;
+// The part of the view's height that one wheel notch scrolls when the wheel is
+// set to scroll one screen at a time.
+//
+// The engine doesn't know the scrollable under the pointer, which is often
+// shorter than the view by the toolbars around it. With this part, a notch
+// skips nothing in a scrollable that takes up at least 70% of the view.
+static constexpr float kPageScrollFraction = 0.7f;
 
 static constexpr int32_t kDefaultPointerDeviceId = 0;
 
@@ -163,11 +169,6 @@ FlutterWindow::FlutterWindow(
   // supported, |current_dpi_| should be updated in the
   // kWmDpiChangedBeforeParent message.
   current_dpi_ = GetDpiForHWND(nullptr);
-
-  // Get initial value for wheel scroll lines
-  // TODO: Listen to changes for this value
-  // https://github.com/flutter/flutter/issues/107248
-  UpdateScrollOffsetMultiplier();
 
   if (windows_proc_table_ == nullptr) {
     windows_proc_table_ = std::make_unique<WindowsProcTable>();
@@ -324,9 +325,10 @@ void FlutterWindow::OnScroll(double delta_x,
   GetCursorPos(&point);
 
   ScreenToClient(GetWindowHandle(), &point);
-  binding_handler_delegate_->OnScroll(point.x, point.y, delta_x, delta_y,
-                                      GetScrollOffsetMultiplier(), device_kind,
-                                      device_id);
+  binding_handler_delegate_->OnScroll(
+      point.x, point.y, delta_x, delta_y,
+      GetScrollOffsetMultiplier(/*horizontal=*/delta_x != 0.0), device_kind,
+      device_id);
 }
 
 void FlutterWindow::OnCursorRectUpdated(const Rect& rect) {
@@ -464,18 +466,6 @@ void FlutterWindow::HandleResize(UINT width, UINT height) {
 FlutterWindow* FlutterWindow::GetThisFromHandle(HWND const window) noexcept {
   return reinterpret_cast<FlutterWindow*>(
       GetWindowLongPtr(window, GWLP_USERDATA));
-}
-
-void FlutterWindow::UpdateScrollOffsetMultiplier() {
-  UINT lines_per_scroll = kLinesPerScrollWindowsDefault;
-
-  // Get lines per scroll wheel value from Windows
-  SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, &lines_per_scroll, 0);
-
-  // This logic is based off Chromium's implementation
-  // https://source.chromium.org/chromium/chromium/src/+/main:ui/events/blink/web_input_event_builders_win.cc;l=319-331
-  scroll_offset_multiplier_ =
-      static_cast<float>(lines_per_scroll) * 100.0 / 3.0;
 }
 
 void FlutterWindow::InitializeChild(const char* title,
@@ -1040,8 +1030,23 @@ UINT FlutterWindow::GetCurrentHeight() {
   return current_height_;
 }
 
-float FlutterWindow::GetScrollOffsetMultiplier() {
-  return scroll_offset_multiplier_;
+float FlutterWindow::GetScrollOffsetMultiplier(bool horizontal) {
+  // Read for every scroll, as Chromium does, so that a changed setting or a
+  // resized view counts from the next notch on.
+  UINT lines_per_scroll = windows_proc_table_->GetWheelScrollLines();
+
+  // "One screen at a time" is not a number of lines but a special value
+  // (UINT_MAX). It is a setting of the vertical wheel only.
+  if (lines_per_scroll == WHEEL_PAGESCROLL) {
+    if (!horizontal) {
+      return GetCurrentHeight() * kPageScrollFraction;
+    }
+    lines_per_scroll = WindowsProcTable::kDefaultWheelScrollLines;
+  }
+
+  // This logic is based off Chromium's implementation
+  // https://source.chromium.org/chromium/chromium/src/+/main:ui/events/blink/web_input_event_builders_win.cc;l=319-331
+  return static_cast<float>(lines_per_scroll) * 100.0 / 3.0;
 }
 
 LRESULT FlutterWindow::Win32DefWindowProc(HWND hWnd,

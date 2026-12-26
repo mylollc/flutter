@@ -65,6 +65,18 @@ class WindowsProcTable {
   // https://learn.microsoft.com/windows/win32/winauto/high-contrast-parameter
   virtual bool GetHighContrastEnabled() const;
 
+  // The lines a wheel notch scrolls unless the user changed the setting.
+  static constexpr UINT kDefaultWheelScrollLines = 3;
+
+  // Get the number of lines that one notch of the vertical mouse wheel scrolls.
+  //
+  // Returns WHEEL_PAGESCROLL when the wheel is set to scroll one screen at a
+  // time, and |kDefaultWheelScrollLines| on failure.
+  //
+  // See:
+  // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-systemparametersinfow
+  virtual UINT GetWheelScrollLines() const;
+
   // Get whether the system compositor, DWM, is enabled.
   //
   // See:

@@ -40,6 +40,8 @@ class MockWindowsProcTable : public WindowsProcTable {
 
   MOCK_METHOD(bool, GetHighContrastEnabled, (), (const, override));
 
+  MOCK_METHOD(UINT, GetWheelScrollLines, (), (const, override));
+
   MOCK_METHOD(bool, DwmIsCompositionEnabled, (), (const, override));
 
   MOCK_METHOD(HRESULT, DwmFlush, (), (const, override));

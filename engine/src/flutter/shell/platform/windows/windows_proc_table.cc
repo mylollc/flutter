@@ -77,6 +77,15 @@ bool WindowsProcTable::GetHighContrastEnabled() const {
   return high_contrast.dwFlags & HCF_HIGHCONTRASTON;
 }
 
+UINT WindowsProcTable::GetWheelScrollLines() const {
+  UINT lines = kDefaultWheelScrollLines;
+  if (!::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) {
+    return kDefaultWheelScrollLines;
+  }
+
+  return lines;
+}
+
 bool WindowsProcTable::DwmIsCompositionEnabled() const {
   BOOL composition_enabled;
   if (SUCCEEDED(::DwmIsCompositionEnabled(&composition_enabled))) {

@@ -18,7 +18,9 @@ namespace testing {
 using ::testing::_;
 using ::testing::AnyNumber;
 using ::testing::Eq;
+using ::testing::InSequence;
 using ::testing::Invoke;
+using ::testing::NiceMock;
 using ::testing::Return;
 
 namespace {
@@ -46,6 +48,13 @@ class MockFlutterWindow : public FlutterWindow {
 
   // Wrapper for GetCurrentDPI() which is a protected method.
   UINT GetDpi() { return GetCurrentDPI(); }
+  // Makes GetScrollOffsetMultiplier() read the wheel setting for real.
+  void UseRealScrollOffsetMultiplier() {
+    ON_CALL(*this, GetScrollOffsetMultiplier(_))
+        .WillByDefault([this](bool horizontal) {
+          return this->FlutterWindow::GetScrollOffsetMultiplier(horizontal);
+        });
+  }
   // Simulates a WindowProc message from the OS.
   LRESULT InjectWindowMessage(UINT const message,
                               WPARAM const wparam,
@@ -55,7 +64,7 @@ class MockFlutterWindow : public FlutterWindow {
 
   MOCK_METHOD(void, OnDpiScale, (unsigned int), (override));
   MOCK_METHOD(void, OnResize, (unsigned int, unsigned int), (override));
-  MOCK_METHOD(float, GetScrollOffsetMultiplier, (), (override));
+  MOCK_METHOD(float, GetScrollOffsetMultiplier, (bool), (override));
   MOCK_METHOD(float, GetDpiScale, (), (override));
   MOCK_METHOD(void, UpdateCursorRect, (const Rect&), (override));
   MOCK_METHOD(void, OnResetImeComposing, (), (override));
@@ -1055,7 +1064,8 @@ TEST_F(FlutterWindowTest, OnScrollCallsGetScrollOffsetMultiplier) {
   EXPECT_CALL(win32window, GetWindowHandle).WillOnce([&win32window]() {
     return win32window.FlutterWindow::GetWindowHandle();
   });
-  EXPECT_CALL(win32window, GetScrollOffsetMultiplier).WillOnce(Return(120.0f));
+  EXPECT_CALL(win32window, GetScrollOffsetMultiplier(false))
+      .WillOnce(Return(120.0f));
 
   EXPECT_CALL(delegate,
               OnScroll(_, _, 0, 0, 120.0f, kFlutterPointerDeviceKindMouse,
@@ -1064,6 +1074,61 @@ TEST_F(FlutterWindowTest, OnScrollCallsGetScrollOffsetMultiplier) {
 
   win32window.OnScroll(0.0f, 0.0f, kFlutterPointerDeviceKindMouse,
                        kDefaultPointerDeviceId);
+}
+
+// One notch of the wheel scrolls the number of lines that Windows is set to,
+// and a change of the setting counts from the next notch on.
+// See https://github.com/flutter/flutter/issues/107248.
+TEST_F(FlutterWindowTest, WheelScrollsLinesOfCurrentSetting) {
+  auto proc_table = std::make_shared<NiceMock<MockWindowsProcTable>>();
+  NiceMock<MockWindowBindingHandlerDelegate> delegate;
+  NiceMock<MockFlutterWindow> window(100, 100, proc_table);
+  window.SetView(&delegate);
+  window.UseRealScrollOffsetMultiplier();
+
+  {
+    InSequence sequence;
+    EXPECT_CALL(delegate, OnScroll(_, _, 0, 1, 100, _, _));
+    EXPECT_CALL(delegate, OnScroll(_, _, 0, 1, 200, _, _));
+    EXPECT_CALL(delegate, OnScroll(_, _, 1, 0, 200, _, _));
+  }
+
+  ON_CALL(*proc_table, GetWheelScrollLines).WillByDefault(Return(3));
+  window.InjectWindowMessage(WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+
+  ON_CALL(*proc_table, GetWheelScrollLines).WillByDefault(Return(6));
+  window.InjectWindowMessage(WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+  window.InjectWindowMessage(WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+}
+
+// With the wheel set to scroll one screen at a time, Windows reports the lines
+// as WHEEL_PAGESCROLL (UINT_MAX). One notch then scrolls most of the view's
+// height, in the direction the wheel turned.
+TEST_F(FlutterWindowTest, WheelScrollsOneScreenAtATime) {
+  auto proc_table = std::make_shared<NiceMock<MockWindowsProcTable>>();
+  NiceMock<MockWindowBindingHandlerDelegate> delegate;
+  NiceMock<MockFlutterWindow> window(100, 100, proc_table);
+  window.SetView(&delegate);
+  window.UseRealScrollOffsetMultiplier();
+  ON_CALL(*proc_table, GetWheelScrollLines)
+      .WillByDefault(Return(WHEEL_PAGESCROLL));
+
+  {
+    InSequence sequence;
+    EXPECT_CALL(delegate, OnScroll(_, _, 0, 1, 700, _, _));
+    EXPECT_CALL(delegate, OnScroll(_, _, 0, -1, 700, _, _));
+    // The view got smaller, and so did the page.
+    EXPECT_CALL(delegate, OnScroll(_, _, 0, 1, 350, _, _));
+    // The setting is for the vertical wheel only.
+    EXPECT_CALL(delegate, OnScroll(_, _, 1, 0, 100, _, _));
+  }
+
+  window.InjectWindowMessage(WM_SIZE, 0, MAKELPARAM(1600, 1000));
+  window.InjectWindowMessage(WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+  window.InjectWindowMessage(WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+  window.InjectWindowMessage(WM_SIZE, 0, MAKELPARAM(1600, 500));
+  window.InjectWindowMessage(WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+  window.InjectWindowMessage(WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
 }
 
 TEST_F(FlutterWindowTest, OnWindowRepaint) {
