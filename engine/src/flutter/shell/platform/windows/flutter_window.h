@@ -272,8 +272,9 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
 
   UINT GetCurrentHeight();
 
-  // Returns the current pixel per scroll tick value.
-  virtual float GetScrollOffsetMultiplier();
+  // Returns the pixels that one notch of the mouse wheel scrolls, or of the
+  // tilt wheel when |horizontal| is true, by the OS's current wheel setting.
+  virtual float GetScrollOffsetMultiplier(bool horizontal);
 
   // Delegate to a alert_node_ used to set the announcement text.
   std::unique_ptr<AlertPlatformNodeDelegate> alert_delegate_;
@@ -319,9 +320,6 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   // Stores new width and height and calls |OnResize| to notify inheritors
   void HandleResize(UINT width, UINT height);
 
-  // Updates the cached scroll_offset_multiplier_ value based off OS settings.
-  void UpdateScrollOffsetMultiplier();
-
   // Creates the ax_fragment_root_, alert_delegate_ and alert_node_ if they do
   // not yet exist.
   // Once set, they are not reset to nullptr.
@@ -343,9 +341,6 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   int current_dpi_ = 0;
   int current_width_ = 0;
   int current_height_ = 0;
-
-  // Holds the conversion factor from lines scrolled to pixels scrolled.
-  float scroll_offset_multiplier_;
 
   // Member variable to hold window handle.
   HWND window_handle_ = nullptr;
