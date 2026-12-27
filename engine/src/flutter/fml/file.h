@@ -127,13 +127,17 @@ bool VisitFilesRecursively(const fml::UniqueFD& directory,
 /// Helper method to recursively remove files and subdirectories inside the
 /// directory. The directory itself will not be removed.
 ///
-/// Return true if and only if all files have been successfully removed.
+/// Return true if and only if all files have been successfully removed. An
+/// invalid `directory`, or a subdirectory that can't be opened, removes nothing
+/// more and returns false.
 bool RemoveFilesInDirectory(const fml::UniqueFD& directory);
 
 /// Helper method to recursively remove files and subdirectories inside the
 /// directory. The directory itself will also be removed.
 ///
 /// Return true if and only if all files have been successfully removed.
+/// Returns false, removing nothing, if the directory can't be opened (on
+/// Windows, also while another handle has it open for writing).
 bool RemoveDirectoryRecursively(const fml::UniqueFD& parent,
                                 const char* directory_name);
 

@@ -31,6 +31,9 @@ void AccessibilityBridgeMac::OnAccessibilityEvent(
     return;
   }
   ui::AXNode* ax_node = targeted_event.node;
+  if (targeted_event.event_params.event == ui::AXEventGenerator::Event::FOCUS_CHANGED) {
+    AnnounceDialogEnteredByFocus(*ax_node);
+  }
   std::vector<AccessibilityBridgeMac::NSAccessibilityEvent> events =
       MacOSEventsFromAXEvent(targeted_event.event_params.event, *ax_node);
   for (const AccessibilityBridgeMac::NSAccessibilityEvent& event : events) {
@@ -375,6 +378,43 @@ void AccessibilityBridgeMac::DispatchMacOSNotificationWithUserInfo(
   NSCAssert(native_node, @"The notification target must not be null.");
   NSCAssert(user_info, @"The notification data must not be null.");
   NSAccessibilityPostNotificationWithUserInfo(native_node, mac_notification, user_info);
+}
+
+void AccessibilityBridgeMac::DispatchAnnouncement(NSString* message) {
+  NSCAssert(message, @"The announcement must not be null.");
+  NSAccessibilityPostNotificationWithUserInfo(
+      view_controller_.flutterView, NSAccessibilityAnnouncementRequestedNotification,
+      @{
+        NSAccessibilityAnnouncementKey : message,
+        NSAccessibilityPriorityKey : @(NSAccessibilityPriorityHigh),
+      });
+}
+
+void AccessibilityBridgeMac::AnnounceDialogEnteredByFocus(const ui::AXNode& focused) {
+  const ui::AXNode* dialog = &focused;
+  while (dialog && dialog->data().role != ax::mojom::Role::kDialog &&
+         dialog->data().role != ax::mojom::Role::kAlertDialog) {
+    dialog = dialog->parent();
+  }
+  const ui::AXNode::AXID dialog_id = dialog ? dialog->id() : ui::AXNode::kInvalidAXID;
+  if (dialog_id == focused_dialog_id_) {
+    return;
+  }
+  focused_dialog_id_ = dialog_id;
+  if (!dialog) {
+    return;
+  }
+  // The same words VoiceOver reads for the dialog's node: its name, then
+  // AppKit's own (localized) description of a dialog window.
+  NSString* role =
+      NSAccessibilityRoleDescription(NSAccessibilityWindowRole, NSAccessibilityDialogSubrole);
+  NSString* name = [NSString
+      stringWithUTF8String:dialog->data().GetStringAttribute(ax::mojom::StringAttribute::kName)
+                               .c_str()];
+  NSString* message = name.length > 0 ? [NSString stringWithFormat:@"%@, %@", name, role] : role;
+  if (message.length > 0) {
+    DispatchAnnouncement(message);
+  }
 }
 
 bool AccessibilityBridgeMac::HasPendingEvent(ui::AXEventGenerator::Event event) const {

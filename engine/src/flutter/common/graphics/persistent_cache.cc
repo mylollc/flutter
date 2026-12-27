@@ -121,9 +121,16 @@ static void FreeOldCacheDirectory(const fml::UniqueFD& cache_base_dir) {
   fml::VisitFiles(engine_dir, [](const fml::UniqueFD& directory,
                                  const std::string& filename) {
     if (filename != GetFlutterEngineVersion()) {
-      auto dir = fml::OpenDirectory(directory, filename.c_str(), false,
-                                    fml::FilePermission::kReadWrite);
-      if (dir.is_valid()) {
+      bool can_remove;
+      {
+        // Close this handle before removing the directory: on Windows a
+        // read/write open shares nothing, so holding it makes every later
+        // open of the directory fail.
+        auto dir = fml::OpenDirectory(directory, filename.c_str(), false,
+                                      fml::FilePermission::kReadWrite);
+        can_remove = dir.is_valid();
+      }
+      if (can_remove) {
         fml::RemoveDirectoryRecursively(directory, filename.c_str());
       }
     }

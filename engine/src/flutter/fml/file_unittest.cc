@@ -353,3 +353,60 @@ TEST(FileTest, FileTestsSupportsUnicode) {
       fml::IsFile(fml::paths::JoinPaths({dir.path(), filename}).c_str()));
   ASSERT_TRUE(fml::UnlinkFile(dir.fd(), filename));
 }
+
+// PersistentCache's FreeOldCacheDirectory used to hold a read/write handle to
+// an old cache directory while deleting it. On Windows that handle shares
+// nothing, so the delete's own open failed, and the failed handle's empty path
+// made VisitFiles search the root of the current drive and delete from there.
+TEST(FileTest, RemoveDirectoryRecursivelyStaysInsideTheDirectory) {
+  // Gate the deletes below on handles without a path visiting and naming
+  // nothing. The visitor stops at the first entry, so even a regression here
+  // deletes nothing.
+  int visited = 0;
+  fml::FileVisitor count_and_stop = [&visited](const fml::UniqueFD&,
+                                               const std::string&) {
+    ++visited;
+    return false;
+  };
+  ASSERT_TRUE(fml::VisitFiles(fml::UniqueFD(), count_and_stop));
+  ASSERT_EQ(visited, 0);
+  // A relative path on an invalid base must not name the drive root's
+  // "Windows" directory, nor a failed lookup read as a directory.
+  ASSERT_FALSE(fml::IsDirectory(fml::UniqueFD(), "Windows"));
+  ASSERT_FALSE(fml::RemoveFilesInDirectory(fml::UniqueFD()));
+
+  fml::ScopedTemporaryDirectory dir;
+  ASSERT_TRUE(dir.fd().is_valid());
+  ASSERT_FALSE(fml::IsDirectory(dir.fd(), "no_such_entry"));
+  {
+    auto sentinel = fml::OpenFile(dir.fd(), "sentinel", true,
+                                  fml::FilePermission::kReadWrite);
+    ASSERT_TRUE(sentinel.is_valid());
+    auto sub = fml::CreateDirectory(dir.fd(), {"old_engine", "sub"},
+                                    fml::FilePermission::kReadWrite);
+    ASSERT_TRUE(sub.is_valid());
+    auto file =
+        fml::OpenFile(sub, "file", true, fml::FilePermission::kReadWrite);
+    ASSERT_TRUE(file.is_valid());
+  }
+
+#if FML_OS_WIN
+  {
+    // While another read/write handle is open, the delete can't open the
+    // directory: it fails and deletes nothing.
+    auto held = fml::OpenDirectory(dir.fd(), "old_engine", false,
+                                   fml::FilePermission::kReadWrite);
+    ASSERT_TRUE(held.is_valid());
+    ASSERT_FALSE(fml::RemoveDirectoryRecursively(dir.fd(), "old_engine"));
+    ASSERT_TRUE(fml::FileExists(dir.fd(), "old_engine/sub/file"));
+  }
+#endif
+
+  // With no other handle open, the directory and its contents are removed.
+  ASSERT_TRUE(fml::RemoveDirectoryRecursively(dir.fd(), "old_engine"));
+  ASSERT_FALSE(fml::FileExists(dir.fd(), "old_engine"));
+
+  // Nothing beside it was touched.
+  ASSERT_TRUE(fml::FileExists(dir.fd(), "sentinel"));
+  ASSERT_TRUE(fml::UnlinkFile(dir.fd(), "sentinel"));
+}

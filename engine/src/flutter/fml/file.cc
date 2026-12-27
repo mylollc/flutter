@@ -100,6 +100,9 @@ fml::UniqueFD OpenDirectoryReadOnly(const fml::UniqueFD& base_directory,
 }
 
 bool RemoveFilesInDirectory(const fml::UniqueFD& directory) {
+  if (!directory.is_valid()) {
+    return false;
+  }
   fml::FileVisitor recursive_cleanup = [&recursive_cleanup](
                                            const fml::UniqueFD& directory,
                                            const std::string& filename) {
@@ -107,6 +110,9 @@ bool RemoveFilesInDirectory(const fml::UniqueFD& directory) {
     if (fml::IsDirectory(directory, filename.c_str())) {
       fml::UniqueFD sub_dir =
           OpenDirectoryReadOnly(directory, filename.c_str());
+      if (!sub_dir.is_valid()) {
+        return false;
+      }
       removed = VisitFiles(sub_dir, recursive_cleanup) &&
                 fml::UnlinkDirectory(directory, filename.c_str());
     } else {
@@ -119,9 +125,16 @@ bool RemoveFilesInDirectory(const fml::UniqueFD& directory) {
 
 bool RemoveDirectoryRecursively(const fml::UniqueFD& parent,
                                 const char* directory_name) {
-  auto dir = fml::OpenDirectory(parent, directory_name, false,
-                                fml::FilePermission::kReadWrite);
-  return RemoveFilesInDirectory(dir) && UnlinkDirectory(parent, directory_name);
+  {
+    // Read-only: on Windows a read/write handle shares nothing, so listing the
+    // directory through it fails.
+    auto dir = OpenDirectoryReadOnly(parent, directory_name);
+    if (!dir.is_valid() || !RemoveFilesInDirectory(dir)) {
+      return false;
+    }
+  }
+  // Windows has to close the directory's handle before UnlinkDirectory.
+  return UnlinkDirectory(parent, directory_name);
 }
 
 }  // namespace fml
