@@ -6,6 +6,9 @@
 
 struct _FlMockRenderable {
   GObject parent_instance;
+
+  FlMockRenderablePresentCallback present_callback;
+  gpointer present_callback_user_data;
 };
 
 static void mock_renderable_iface_init(FlRenderableInterface* iface);
@@ -18,7 +21,12 @@ G_DEFINE_TYPE_WITH_CODE(FlMockRenderable,
 
 static void mock_renderable_present_layers(FlRenderable* renderable,
                                            const FlutterLayer** layers,
-                                           size_t layers_count) {}
+                                           size_t layers_count) {
+  FlMockRenderable* self = FL_MOCK_RENDERABLE(renderable);
+  if (self->present_callback != nullptr) {
+    self->present_callback(self, self->present_callback_user_data);
+  }
+}
 
 static void mock_renderable_iface_init(FlRenderableInterface* iface) {
   iface->present_layers = mock_renderable_present_layers;
@@ -32,4 +40,13 @@ static void fl_mock_renderable_init(FlMockRenderable* self) {}
 FlMockRenderable* fl_mock_renderable_new() {
   return FL_MOCK_RENDERABLE(
       g_object_new(fl_mock_renderable_get_type(), nullptr));
+}
+
+void fl_mock_renderable_set_present_callback(
+    FlMockRenderable* self,
+    FlMockRenderablePresentCallback callback,
+    gpointer user_data) {
+  g_return_if_fail(FL_IS_MOCK_RENDERABLE(self));
+  self->present_callback = callback;
+  self->present_callback_user_data = user_data;
 }

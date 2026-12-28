@@ -402,17 +402,31 @@ static bool compositor_collect_backing_store_callback(
   }
 }
 
+// Releases a reference on the GTK thread.
+static gboolean unref_cb(gpointer object) {
+  g_object_unref(object);
+  return G_SOURCE_REMOVE;
+}
+
 // Called when embedder should composite contents of each layer onto the screen.
 static bool compositor_present_view_callback(
     const FlutterPresentViewInfo* info) {
   FlEngine* self = static_cast<FlEngine*>(info->user_data);
 
-  g_autoptr(FlRenderable) renderable = get_renderable(self, info->view_id);
+  FlRenderable* renderable = get_renderable(self, info->view_id);
   if (renderable == nullptr) {
     return true;
   }
 
   fl_renderable_present_layers(renderable, info->layers, info->layers_count);
+
+  // If the view was closed while it was being drawn this is the last reference
+  // to it, and so to its engine. Neither can be disposed on the raster thread:
+  // the engine checks that it is shut down on the thread that created it. Use a
+  // high priority so that a closed view goes before any more of its engine's
+  // tasks run.
+  g_idle_add_full(G_PRIORITY_HIGH, unref_cb, renderable, nullptr);
+
   return true;
 }
 
