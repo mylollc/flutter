@@ -17,7 +17,11 @@ extern "C" {
 static constexpr int32_t kRootSemanticsNodeId = 0;
 
 struct _FlViewAccessible {
-  AtkPlug parent_instance;
+  AtkObject parent_instance;
+
+  // Accessible object this tree is shown inside. This is a weak reference, as
+  // that object owns this one.
+  GWeakRef parent;
 
   GWeakRef engine;
 
@@ -30,7 +34,15 @@ struct _FlViewAccessible {
   gboolean root_node_created;
 };
 
-G_DEFINE_TYPE(FlViewAccessible, fl_view_accessible, ATK_TYPE_PLUG)
+static void fl_view_accessible_component_interface_init(
+    AtkComponentIface* iface);
+
+G_DEFINE_TYPE_WITH_CODE(
+    FlViewAccessible,
+    fl_view_accessible,
+    ATK_TYPE_OBJECT,
+    G_IMPLEMENT_INTERFACE(ATK_TYPE_COMPONENT,
+                          fl_view_accessible_component_interface_init))
 
 // Enum copied from ATK 2.50, as the version we are building against doesn't
 // have this.
@@ -85,6 +97,27 @@ static FlAccessibleNode* get_node(FlViewAccessible* self,
   return node;
 }
 
+// Implements AtkObject::get_parent
+static AtkObject* fl_view_accessible_get_parent(AtkObject* accessible) {
+  FlViewAccessible* self = FL_VIEW_ACCESSIBLE(accessible);
+  g_autoptr(AtkObject) parent = ATK_OBJECT(g_weak_ref_get(&self->parent));
+  return parent;
+}
+
+// Implements AtkObject::set_parent
+static void fl_view_accessible_set_parent(AtkObject* accessible,
+                                          AtkObject* parent) {
+  FlViewAccessible* self = FL_VIEW_ACCESSIBLE(accessible);
+  g_weak_ref_set(&self->parent, parent);
+}
+
+// Implements AtkObject::get_index_in_parent
+static gint fl_view_accessible_get_index_in_parent(AtkObject* accessible) {
+  FlViewAccessible* self = FL_VIEW_ACCESSIBLE(accessible);
+  g_autoptr(AtkObject) parent = ATK_OBJECT(g_weak_ref_get(&self->parent));
+  return parent != nullptr ? 0 : -1;
+}
+
 // Implements AtkObject::get_n_children
 static gint fl_view_accessible_get_n_children(AtkObject* accessible) {
   FlViewAccessible* self = FL_VIEW_ACCESSIBLE(accessible);
@@ -121,17 +154,44 @@ static AtkStateSet* fl_view_accessible_ref_state_set(AtkObject* accessible) {
   return node != nullptr ? atk_object_ref_state_set(ATK_OBJECT(node)) : nullptr;
 }
 
+// Implements AtkComponent::get_extents
+static void fl_view_accessible_get_extents(AtkComponent* component,
+                                           gint* x,
+                                           gint* y,
+                                           gint* width,
+                                           gint* height,
+                                           AtkCoordType coord_type) {
+  FlViewAccessible* self = FL_VIEW_ACCESSIBLE(component);
+
+  *x = 0;
+  *y = 0;
+  *width = 0;
+  *height = 0;
+
+  // The view fills the object it is shown inside.
+  g_autoptr(AtkObject) parent = ATK_OBJECT(g_weak_ref_get(&self->parent));
+  if (parent != nullptr) {
+    atk_component_get_extents(ATK_COMPONENT(parent), x, y, width, height,
+                              coord_type);
+  }
+}
+
 static void fl_view_accessible_dispose(GObject* object) {
   FlViewAccessible* self = FL_VIEW_ACCESSIBLE(object);
 
   g_clear_pointer(&self->semantics_nodes_by_id, g_hash_table_unref);
 
   g_weak_ref_clear(&self->engine);
+  g_weak_ref_clear(&self->parent);
 
   G_OBJECT_CLASS(fl_view_accessible_parent_class)->dispose(object);
 }
 
 static void fl_view_accessible_class_init(FlViewAccessibleClass* klass) {
+  ATK_OBJECT_CLASS(klass)->get_parent = fl_view_accessible_get_parent;
+  ATK_OBJECT_CLASS(klass)->set_parent = fl_view_accessible_set_parent;
+  ATK_OBJECT_CLASS(klass)->get_index_in_parent =
+      fl_view_accessible_get_index_in_parent;
   ATK_OBJECT_CLASS(klass)->get_n_children = fl_view_accessible_get_n_children;
   ATK_OBJECT_CLASS(klass)->ref_child = fl_view_accessible_ref_child;
   ATK_OBJECT_CLASS(klass)->get_role = fl_view_accessible_get_role;
@@ -140,7 +200,13 @@ static void fl_view_accessible_class_init(FlViewAccessibleClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = fl_view_accessible_dispose;
 }
 
+static void fl_view_accessible_component_interface_init(
+    AtkComponentIface* iface) {
+  iface->get_extents = fl_view_accessible_get_extents;
+}
+
 static void fl_view_accessible_init(FlViewAccessible* self) {
+  g_weak_ref_init(&self->parent, nullptr);
   self->semantics_nodes_by_id = g_hash_table_new_full(
       g_direct_hash, g_direct_equal, nullptr, g_object_unref);
 }

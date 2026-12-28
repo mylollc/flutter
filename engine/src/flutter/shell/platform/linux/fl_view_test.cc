@@ -166,6 +166,31 @@ TEST_F(FlViewTest, SemanticsUpdate) {
   EXPECT_STREQ(atk_object_get_name(root_object), "root");
 }
 
+// Check the accessible tree from Flutter is a child of the widget's accessible.
+// The two are linked as objects in this process, so the link doesn't depend on
+// the accessibility bus, which isn't there in this test.
+TEST_F(FlViewTest, AccessibleTreeIsChildOfWidget) {
+  g_autoptr(FlView) view = FL_VIEW(g_object_ref_sink(fl_view_new(project)));
+
+  AtkObject* widget_accessible = gtk_widget_get_accessible(GTK_WIDGET(view));
+  g_autoptr(AtkObject) view_accessible =
+      ATK_OBJECT(g_object_ref(fl_view_get_accessible(view)));
+
+  EXPECT_EQ(atk_object_get_n_accessible_children(widget_accessible), 1);
+  g_autoptr(AtkObject) child =
+      atk_object_ref_accessible_child(widget_accessible, 0);
+  EXPECT_EQ(child, view_accessible);
+  EXPECT_EQ(atk_object_ref_accessible_child(widget_accessible, 1), nullptr);
+  EXPECT_EQ(atk_object_get_parent(view_accessible), widget_accessible);
+  EXPECT_EQ(atk_object_get_index_in_parent(view_accessible), 0);
+
+  // The tree doesn't keep the widget's accessible alive, and doesn't refer to
+  // it once it is gone.
+  fl_gtk_widget_destroy(GTK_WIDGET(view));
+  EXPECT_EQ(atk_object_get_parent(view_accessible), nullptr);
+  EXPECT_EQ(atk_object_get_index_in_parent(view_accessible), -1);
+}
+
 // Check semantics update ignored for other view
 TEST_F(FlViewTest, SemanticsUpdateOtherView) {
   FlView* view = fl_view_new(project);
