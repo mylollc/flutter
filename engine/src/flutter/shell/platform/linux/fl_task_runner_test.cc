@@ -192,4 +192,78 @@ TEST_F(FlTaskRunnerTest, StopWaitWithoutWaitIsNoOp) {
   EXPECT_EQ(executed[0], 123u);
 }
 
+struct EngineDisposeData {
+  FlTaskRunner* task_runner;
+  GThread* thread;
+  gint posted;
+  gboolean disposed;
+  gboolean posted_in_time;
+};
+
+static gpointer post_task_thread(gpointer user_data) {
+  EngineDisposeData* data = static_cast<EngineDisposeData*>(user_data);
+  fl_task_runner_post_flutter_task(data->task_runner, make_task(2), 0);
+  g_atomic_int_set(&data->posted, 1);
+  return nullptr;
+}
+
+// Does what the raster thread may do while the engine waits for it to stop:
+// post a task.
+static void engine_disposed_cb(gpointer user_data, GObject* engine) {
+  EngineDisposeData* data = static_cast<EngineDisposeData*>(user_data);
+  data->thread = g_thread_new("post-task", post_task_thread, data);
+  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (g_atomic_int_get(&data->posted) == 0 &&
+         g_get_monotonic_time() < deadline) {
+    g_usleep(G_TIME_SPAN_MILLISECOND);
+  }
+  data->posted_in_time = g_atomic_int_get(&data->posted) != 0;
+  data->disposed = TRUE;
+}
+
+// A window that is closed while a task runs leaves the task runner with the
+// last reference to the engine. Shutting down the engine waits for its other
+// threads, so they must be able to post tasks while it does.
+TEST_F(FlTaskRunnerTest, EngineReleasedByTaskAllowsPostingTasks) {
+  g_autoptr(FlTaskRunner) task_runner = fl_task_runner_new(engine);
+
+  EngineDisposeData data = {};
+  data.task_runner = task_runner;
+  g_object_weak_ref(G_OBJECT(engine), engine_disposed_cb, &data);
+
+  fl_engine_get_embedder_api(engine)->RunTask = MOCK_ENGINE_PROC(
+      RunTask, ([this](auto engine, const FlutterTask* task) {
+        g_clear_object(&this->engine);
+        return kSuccess;
+      }));
+
+  fl_task_runner_post_flutter_task(task_runner, make_task(1), 0);
+  pump_main_loop_until([&data]() { return data.disposed; });
+
+  ASSERT_TRUE(data.disposed);
+  g_thread_join(data.thread);
+  EXPECT_TRUE(data.posted_in_time);
+}
+
+// If the engine also held the last reference to the task runner then that is
+// released while the timeout is being handled. It must not be disposed with its
+// mutex locked, which GLib aborts on.
+TEST_F(FlTaskRunnerTest, EngineReleasedByTaskReleasesTaskRunner) {
+  FlTaskRunner* task_runner = fl_engine_get_task_runner(engine);
+  g_object_add_weak_pointer(G_OBJECT(task_runner),
+                            reinterpret_cast<gpointer*>(&task_runner));
+
+  fl_engine_get_embedder_api(engine)->RunTask = MOCK_ENGINE_PROC(
+      RunTask, ([this](auto engine, const FlutterTask* task) {
+        g_clear_object(&this->engine);
+        return kSuccess;
+      }));
+
+  fl_task_runner_post_flutter_task(task_runner, make_task(1), 0);
+  pump_main_loop_until([&task_runner]() { return task_runner == nullptr; });
+
+  EXPECT_EQ(engine, nullptr);
+  EXPECT_EQ(task_runner, nullptr);
+}
+
 // NOLINTEND(clang-analyzer-core.StackAddressEscape)

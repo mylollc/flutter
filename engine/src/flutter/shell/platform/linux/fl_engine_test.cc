@@ -1244,4 +1244,63 @@ TEST_F(FlEngineTest, ChildObjects) {
   EXPECT_NE(fl_engine_get_mouse_cursor_handler(engine), nullptr);
 }
 
+// Checks that a view that is closed while it is being drawn is disposed on the
+// GTK thread, not on the raster thread that presents it.
+TEST_F(FlEngineTest, ViewClosedWhilePresentingDisposedOnMainThread) {
+  FlutterCompositor compositor = {};
+  fl_engine_get_embedder_api(engine)->Initialize = MOCK_ENGINE_PROC(
+      Initialize,
+      ([&compositor](size_t version, const FlutterRendererConfig* config,
+                     const FlutterProjectArgs* args, void* user_data,
+                     FLUTTER_API_SYMBOL(FlutterEngine) * engine_out) {
+        compositor = *args->compositor;
+        return kSuccess;
+      }));
+  fl_engine_get_embedder_api(engine)->RunInitialized =
+      MOCK_ENGINE_PROC(RunInitialized, ([](auto engine) { return kSuccess; }));
+  StartEngine();
+  ASSERT_NE(compositor.present_view_callback, nullptr);
+
+  FlMockRenderable* renderable = fl_mock_renderable_new();
+  fl_engine_set_implicit_view(engine, FL_RENDERABLE(renderable));
+
+  // The window closes, which releases its reference to the view.
+  fl_mock_renderable_set_present_callback(
+      renderable,
+      [](FlMockRenderable* self, gpointer user_data) { g_object_unref(self); },
+      nullptr);
+
+  GThread* dispose_thread = nullptr;
+  g_object_weak_ref(
+      G_OBJECT(renderable),
+      [](gpointer user_data, GObject* object) {
+        *static_cast<GThread**>(user_data) = g_thread_self();
+      },
+      &dispose_thread);
+
+  GThread* raster_thread = g_thread_new(
+      "raster",
+      [](gpointer user_data) -> gpointer {
+        FlutterCompositor* compositor =
+            static_cast<FlutterCompositor*>(user_data);
+        FlutterPresentViewInfo info = {
+            .struct_size = sizeof(FlutterPresentViewInfo),
+            .view_id = 0,
+            .layers = nullptr,
+            .layers_count = 0,
+            .user_data = compositor->user_data,
+        };
+        compositor->present_view_callback(&info);
+        return nullptr;
+      },
+      &compositor);
+  g_thread_join(raster_thread);
+
+  gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (dispose_thread == nullptr && g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(nullptr, FALSE);
+  }
+  EXPECT_EQ(dispose_thread, g_thread_self());
+}
+
 // NOLINTEND(clang-analyzer-core.StackAddressEscape)

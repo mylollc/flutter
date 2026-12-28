@@ -33,6 +33,10 @@ G_DEFINE_TYPE(FlTaskRunner, fl_task_runner, G_TYPE_OBJECT)
 
 // Removes expired tasks from the task queue and executes them.
 // The execution is performed with mutex unlocked.
+//
+// This may release the last reference to the engine, and the engine's reference
+// to this task runner with it. The caller must hold a reference to the task
+// runner that it releases after it has unlocked the mutex.
 static void fl_task_runner_process_expired_tasks_locked(FlTaskRunner* self) {
   GList* expired_tasks = nullptr;
 
@@ -53,7 +57,7 @@ static void fl_task_runner_process_expired_tasks_locked(FlTaskRunner* self) {
 
   g_mutex_unlock(&self->mutex);
 
-  g_autoptr(FlEngine) engine = FL_ENGINE(g_weak_ref_get(&self->engine));
+  FlEngine* engine = FL_ENGINE(g_weak_ref_get(&self->engine));
   if (engine != nullptr) {
     l = expired_tasks;
     while (l != nullptr) {
@@ -65,6 +69,12 @@ static void fl_task_runner_process_expired_tasks_locked(FlTaskRunner* self) {
 
   g_list_free_full(expired_tasks, g_free);
 
+  // If the view was closed in the meantime this is the last reference, and the
+  // engine shuts down here. That waits for the raster thread, which may be
+  // waiting for the mutex in fl_task_runner_post_flutter_task(), so the engine
+  // has to be released before the mutex is locked again.
+  g_clear_object(&engine);
+
   g_mutex_lock(&self->mutex);
 }
 
@@ -73,20 +83,25 @@ static void fl_task_runner_tasks_did_change_locked(FlTaskRunner* self);
 // Invoked from a timeout source. Removes and executes expired tasks
 // and reschedules timeout if needed.
 static gboolean fl_task_runner_on_expired_timeout(gpointer data) {
-  FlTaskRunner* self = FL_TASK_RUNNER(data);
+  // The engine may be shut down below, which leaves this as the last reference.
+  // Declared before the locker so that it is released after the mutex is
+  // unlocked: disposing the task runner clears the mutex.
+  g_autoptr(FlTaskRunner) self = FL_TASK_RUNNER(g_object_ref(data));
 
   g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->mutex);
   (void)locker;  // unused variable
 
-  g_object_ref(self);
-
-  self->timeout_source_id = 0;
+  // Another thread may have posted a task after this timeout was dispatched but
+  // before the mutex was locked, and so have replaced it with a new timeout.
+  // Keep the ID of that one, otherwise it can no longer be removed and may fire
+  // after the task runner is freed.
+  if (self->timeout_source_id == g_source_get_id(g_main_current_source())) {
+    self->timeout_source_id = 0;
+  }
   fl_task_runner_process_expired_tasks_locked(self);
 
   // reschedule timeout
   fl_task_runner_tasks_did_change_locked(self);
-
-  g_object_unref(self);
 
   return G_SOURCE_REMOVE;
 }
@@ -123,14 +138,16 @@ static void fl_task_runner_tasks_did_change_locked(FlTaskRunner* self) {
 void fl_task_runner_dispose(GObject* object) {
   FlTaskRunner* self = FL_TASK_RUNNER(object);
 
+  if (self->timeout_source_id != 0) {
+    g_source_remove(self->timeout_source_id);
+    self->timeout_source_id = 0;
+  }
+  g_list_free_full(self->pending_tasks, g_free);
+  self->pending_tasks = nullptr;
+
   g_weak_ref_clear(&self->engine);
   g_mutex_clear(&self->mutex);
   g_cond_clear(&self->cond);
-
-  g_list_free_full(self->pending_tasks, g_free);
-  if (self->timeout_source_id != 0) {
-    g_source_remove(self->timeout_source_id);
-  }
 
   G_OBJECT_CLASS(fl_task_runner_parent_class)->dispose(object);
 }
@@ -170,6 +187,11 @@ void fl_task_runner_post_flutter_task(FlTaskRunner* self,
 }
 
 void fl_task_runner_wait(FlTaskRunner* self, gint64 expiry_time) {
+  // Released after the mutex is unlocked, see
+  // fl_task_runner_process_expired_tasks_locked().
+  g_autoptr(FlTaskRunner) reference = FL_TASK_RUNNER(g_object_ref(self));
+  (void)reference;  // unused variable
+
   g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->mutex);
   (void)locker;  // unused variable
 
