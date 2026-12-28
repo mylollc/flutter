@@ -12,21 +12,16 @@
 #include <atk/atk.h>
 
 #include "flutter/shell/platform/embedder/embedder.h"
+#include "flutter/shell/platform/linux/fl_accessible_node.h"
 #include "flutter/shell/platform/linux/public/flutter_linux/fl_engine.h"
 
 G_BEGIN_DECLS
-
-// ATK g_autoptr macros weren't added until 2.37. Add them manually.
-// https://gitlab.gnome.org/GNOME/atk/-/issues/10
-#if !ATK_CHECK_VERSION(2, 37, 0)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC(AtkPlug, g_object_unref)
-#endif
 
 G_DECLARE_FINAL_TYPE(FlViewAccessible,
                      fl_view_accessible,
                      FL,
                      VIEW_ACCESSIBLE,
-                     AtkPlug)
+                     AtkObject)
 
 /**
  * FlViewAccessible:

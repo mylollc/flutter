@@ -160,3 +160,47 @@ TEST_F(FlViewAccessibleTest, AddRemoveChildren) {
 
   EXPECT_EQ(atk_object_get_n_accessible_children(root_object), 0);
 }
+
+// Checks the position of the tree and its nodes comes from the parent, without
+// a call over the accessibility bus.
+TEST_F(FlViewAccessibleTest, ExtentsFromParent) {
+  g_autoptr(FlViewAccessible) accessible = fl_view_accessible_new(engine, 456);
+
+  FlutterSemanticsFlags flags = {};
+  FlutterSemanticsNode2 root_node = {
+      .id = 0,
+      .label = "root",
+      .rect = {.left = 0, .top = 0, .right = 30, .bottom = 40},
+      .transform = {.scaleX = 1, .transX = 1, .scaleY = 1, .transY = 2},
+      .flags2 = &flags};
+  FlutterSemanticsNode2* nodes[1] = {&root_node};
+  FlutterSemanticsUpdate2 update = {.node_count = 1, .nodes = nodes};
+  fl_view_accessible_handle_update_semantics(accessible, &update);
+  g_autoptr(AtkObject) root_object =
+      atk_object_ref_accessible_child(ATK_OBJECT(accessible), 0);
+
+  // Without a parent, positions are relative to the view.
+  gint x, y, width, height;
+  atk_component_get_extents(ATK_COMPONENT(root_object), &x, &y, &width, &height,
+                            ATK_XY_WINDOW);
+  EXPECT_EQ(x, 1);
+  EXPECT_EQ(y, 2);
+
+  g_autoptr(FlAccessibleNode) parent = fl_accessible_node_new(engine, 123, 0);
+  fl_accessible_node_set_extents(parent, 100, 200, 300, 400);
+  atk_object_set_parent(ATK_OBJECT(accessible), ATK_OBJECT(parent));
+
+  atk_component_get_extents(ATK_COMPONENT(accessible), &x, &y, &width, &height,
+                            ATK_XY_WINDOW);
+  EXPECT_EQ(x, 100);
+  EXPECT_EQ(y, 200);
+  EXPECT_EQ(width, 300);
+  EXPECT_EQ(height, 400);
+
+  atk_component_get_extents(ATK_COMPONENT(root_object), &x, &y, &width, &height,
+                            ATK_XY_WINDOW);
+  EXPECT_EQ(x, 101);
+  EXPECT_EQ(y, 202);
+  EXPECT_EQ(width, 30);
+  EXPECT_EQ(height, 40);
+}

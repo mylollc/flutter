@@ -15,7 +15,16 @@ G_DECLARE_FINAL_TYPE(FlSocketAccessible,
                      SOCKET_ACCESSIBLE,
                      GtkContainerAccessible);
 
-void fl_socket_accessible_embed(FlSocketAccessible* self, gchar* id);
+/**
+ * fl_socket_accessible_embed:
+ * @accessible: an #FlSocketAccessible.
+ * @child: the accessible tree to show inside this object.
+ *
+ * Makes @child the only child of @accessible, and @accessible the parent of
+ * @child.
+ */
+void fl_socket_accessible_embed(FlSocketAccessible* accessible,
+                                AtkObject* child);
 
 G_END_DECLS
 
