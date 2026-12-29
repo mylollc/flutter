@@ -612,12 +612,12 @@ bool AlsoUseShowMenuActionForDefaultAction(const ui::AXNodeData& data) {
     if (role == ax::mojom::Role::kStaticText) {
       // Static texts may store their texts in the value attributes. For
       // example, the selectable text stores its text in value instead of
-      // name.
-      NSString* value = [self getName];
-      if (value.length == 0) {
-        value = [self getStringAttribute:ax::mojom::StringAttribute::kValue];
+      // name. One that has both, such as a read-only text field with a label,
+      // has its name in accessibilityLabel.
+      NSString* value = [self getStringAttribute:ax::mojom::StringAttribute::kValue];
+      if (value.length > 0) {
+        return value;
       }
-      return value;
     }
     return [self getName];
   }
@@ -775,6 +775,12 @@ bool AlsoUseShowMenuActionForDefaultAction(const ui::AXNodeData& data) {
   // and accessibilityTitle is "the title of the accessibility element"; at
   // least in Chromium, the title usually is a short description of the element,
   // so it also functions as a label.
+  if (_node && _node->GetData().role == ax::mojom::Role::kStaticText &&
+      [self getStringAttribute:ax::mojom::StringAttribute::kValue].length > 0) {
+    // The value of this static text is not its name (see AXValueInternal), so
+    // the name is said here. Otherwise it would be lost.
+    return [self getName];
+  }
   return [self AXTitleInternal];
 }
 

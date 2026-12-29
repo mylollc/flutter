@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -1235,6 +1236,52 @@ TEST_F(FlutterEngineTest, HandlesTerminationRequest) {
   [engineMock handleMethodCall:methodExitApplication result:appExitResult];
   EXPECT_STREQ([calledAfterTerminate UTF8String], "");
   EXPECT_TRUE(triedToTerminate);
+}
+
+// macOS sends its notification only when an assistive technology turns the
+// app's accessibility on or off. An engine that starts while it is on (a second
+// window's) has to come up with semantics on, or its window is empty for
+// VoiceOver.
+TEST_F(FlutterEngineTest, StartsWithSemanticsWhenAccessibilityIsAlreadyOn) {
+  [NSApp accessibilitySetValue:@YES forAttribute:@"AXEnhancedUserInterface"];
+
+  NSString* fixtures = @(flutter::testing::GetFixturesPath());
+  FlutterDartProject* project = [[FlutterDartProject alloc]
+      initWithAssetsPath:fixtures
+             ICUDataPath:[fixtures stringByAppendingString:@"/icudtl.dat"]];
+  FlutterEngine* engine = [[FlutterEngine alloc] initWithName:@"second window"
+                                                      project:project
+                                       allowHeadlessExecution:YES];
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engine
+                                                                                nibName:nil
+                                                                                 bundle:nil];
+  EXPECT_TRUE(engine.semanticsEnabled);
+  EXPECT_FALSE(viewController.accessibilityBridge.expired());
+
+  // The embedder engine is told as soon as it runs.
+  std::optional<bool> sent;
+  auto original = engine.embedderAPI.UpdateSemanticsEnabled;
+  engine.embedderAPI.UpdateSemanticsEnabled =
+      MOCK_ENGINE_PROC(UpdateSemanticsEnabled, ([&sent, &original](auto engine, bool enabled) {
+                         sent = enabled;
+                         return original(engine, enabled);
+                       }));
+  EXPECT_TRUE([engine runWithEntrypoint:@"main"]);
+  EXPECT_EQ(sent, true);
+
+  // Turning it off still reaches the engine. macOS sends the notification when
+  // the run loop turns.
+  [NSApp accessibilitySetValue:@NO forAttribute:@"AXEnhancedUserInterface"];
+  NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+  while (engine.semanticsEnabled && deadline.timeIntervalSinceNow > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  EXPECT_FALSE(engine.semanticsEnabled);
+  EXPECT_EQ(sent, false);
+  EXPECT_TRUE(viewController.accessibilityBridge.expired());
+
+  [engine shutDownEngine];
 }
 
 TEST_F(FlutterEngineTest, IgnoresTerminationRequestIfNotFlutterAppDelegate) {

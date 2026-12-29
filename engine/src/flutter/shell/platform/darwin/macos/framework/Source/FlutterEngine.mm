@@ -64,6 +64,14 @@ static NSString* const kEnhancedUserInterfaceNotification =
     @"NSApplicationDidChangeAccessibilityEnhancedUserInterfaceNotification";
 static NSString* const kEnhancedUserInterfaceKey = @"AXEnhancedUserInterface";
 
+/// Whether VoiceOver, or another assistive technology, has asked this app for
+/// its full accessibility tree. macOS sends the notification above only when
+/// this changes, so an engine that starts later has to read it.
+static BOOL IsEnhancedUserInterfaceEnabled() {
+  return [[[NSApplication sharedApplication] accessibilityAttributeValue:kEnhancedUserInterfaceKey]
+      boolValue];
+}
+
 /// Clipboard plain text format.
 constexpr char kTextPlainFormat[] = "text/plain";
 
@@ -548,7 +556,7 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
   _pluginRegistrars = [[NSMutableDictionary alloc] init];
   _currentMessengerConnection = 1;
   _allowHeadlessExecution = allowHeadlessExecution;
-  _semanticsEnabled = NO;
+  _semanticsEnabled = IsEnhancedUserInterfaceEnabled();
   _binaryMessenger = [[FlutterBinaryMessengerRelay alloc] initWithParent:self];
   _isResponseValid = [[NSMutableArray alloc] initWithCapacity:1];
   [_isResponseValid addObject:@YES];
@@ -821,6 +829,13 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
   }
 
   [self sendUserLocales];
+
+  // Semantics can be on before the engine runs: a second window's engine often
+  // starts with VoiceOver already on. The embedder engine starts with it off,
+  // and -setSemanticsEnabled: could not reach it before now.
+  if (_semanticsEnabled) {
+    _embedderAPI.UpdateSemanticsEnabled(_engine, _semanticsEnabled);
+  }
 
   // Update window metric for all view controllers.
   NSEnumerator* viewControllerEnumerator = [_viewControllers objectEnumerator];

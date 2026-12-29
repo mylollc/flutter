@@ -4,7 +4,6 @@
 
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterPlatformNodeDelegateMac.h"
 
-#import "flutter/shell/platform/darwin/macos/framework/Headers/FlutterAppDelegate.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterEngine_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputSemanticsObject.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController_Internal.h"
@@ -115,8 +114,10 @@ gfx::Rect FlutterPlatformNodeDelegateMac::GetBoundsRect(
 }
 
 gfx::NativeViewAccessible FlutterPlatformNodeDelegateMac::GetNSWindow() {
-  FlutterAppDelegate* appDelegate = (FlutterAppDelegate*)[NSApp delegate];
-  return appDelegate.mainFlutterWindow;
+  // The window that shows this node's view. An app can have several windows,
+  // each with a view (and, in a plugin's window, an engine) of its own, so the
+  // app delegate's main window is the wrong answer for all but one of them.
+  return view_controller_.flutterView.window;
 }
 
 std::string FlutterPlatformNodeDelegateMac::GetLiveRegionText() const {
