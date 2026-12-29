@@ -183,11 +183,13 @@
 }
 
 // While the field is being edited, its string value is kept current by
-// -updateString:withSelection:. Before that (and after editing moves on), the
-// NSTextField's string value is empty or stale, so report the semantics node's
-// value instead: a field that shows text must not read as blank.
+// -updateString:withSelection:. At any other time the NSTextField's string
+// value is empty or stale, so report the semantics node's value instead: a
+// field that shows text must not read as blank, nor as the text it had when it
+// was last edited. The plugin's client doesn't tell the two apart: it stays
+// this field after editing ends, until another field starts editing.
 - (id)accessibilityValue {
-  if (!_node || _plugin.client == self) {
+  if (!_node || self.currentEditor != nil) {
     return [super accessibilityValue];
   }
   const std::string& value = _node->GetStringAttribute(ax::mojom::StringAttribute::kValue);

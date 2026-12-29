@@ -632,6 +632,7 @@ TEST_F(AccessibilityBridgeMacWindowTest, TextFieldThatLostFocusLeavesTheKeyboard
                            .lock()
                            ->GetNativeViewAccessible();
   EXPECT_NE(field.currentEditor, nil);
+  EXPECT_TRUE([field.accessibilityValue isEqualToString:@"home"]);
 
   // Flutter stops editing the field, then the update with the new value comes.
   [window makeFirstResponder:view];
@@ -639,6 +640,13 @@ TEST_F(AccessibilityBridgeMacWindowTest, TextFieldThatLostFocusLeavesTheKeyboard
   update("", false);
   EXPECT_EQ(field.currentEditor, nil);
   EXPECT_EQ(window.firstResponder, view);
+  // macOS reads the new value, not the text from when the field was edited.
+  EXPECT_TRUE([field.accessibilityValue isEqualToString:@""]);
+
+  // The app can fill the field again while the keyboard is elsewhere.
+  update("work", false);
+  EXPECT_EQ(field.currentEditor, nil);
+  EXPECT_TRUE([field.accessibilityValue isEqualToString:@"work"]);
 
   [engine shutDownEngine];
 }
