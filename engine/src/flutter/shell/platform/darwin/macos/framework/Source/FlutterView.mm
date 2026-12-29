@@ -173,6 +173,14 @@
   return applicationName;
 }
 
+// The controls in the view are not AppKit responders, so AppKit stops at this
+// view when it looks for the focused element. Without this override it reported
+// the whole view as focused, whichever control had keyboard focus.
+- (id)accessibilityFocusedUIElement {
+  return [_viewDelegate focusedAccessibilityElementInView:self]
+             ?: [super accessibilityFocusedUIElement];
+}
+
 - (BOOL)sizedToContents {
   return _sizingDelegate != nil && [_sizingDelegate minimumViewSize:self] != std::nullopt;
 }

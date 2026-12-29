@@ -851,6 +851,14 @@ static void CommonInit(FlutterViewController* controller, FlutterEngine* engine)
   return !self.activeTextInputPlugin.isFirstResponder;
 }
 
+- (id)focusedAccessibilityElementInView:(NSView*)view {
+  FML_DCHECK(view == _flutterView);
+  ui::AXPlatformNodeDelegate* root = _bridge ? _bridge->RootDelegate() : nullptr;
+  id focused = root ? root->GetFocus() : nil;
+  // The native view of a text field is not an element itself, its cell is.
+  return focused ? NSAccessibilityUnignoredDescendant(focused) : nil;
+}
+
 #pragma mark - FlutterPluginRegistry
 
 - (id<FlutterPluginRegistrar>)registrarForPlugin:(NSString*)pluginName {

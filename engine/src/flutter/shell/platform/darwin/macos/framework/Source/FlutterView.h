@@ -63,6 +63,12 @@
  */
 - (BOOL)viewShouldAcceptFirstResponder:(nonnull NSView*)view;
 
+/**
+ * Called to get the accessibility element of the control that has focus inside
+ * the view, or nil when none does.
+ */
+- (nullable id)focusedAccessibilityElementInView:(nonnull NSView*)view;
+
 @end
 
 /**

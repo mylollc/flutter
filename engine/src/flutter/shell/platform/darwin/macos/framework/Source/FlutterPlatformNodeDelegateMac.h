@@ -48,6 +48,13 @@ class FlutterPlatformNodeDelegateMac : public FlutterPlatformNodeDelegate {
   // |FlutterPlatformNodeDelegate|
   gfx::NativeViewAccessible GetParent() override;
 
+  //---------------------------------------------------------------------------
+  /// @brief      Gets the element with keyboard focus, which is what macOS means
+  ///             by the focused element. When no element has it, this is the
+  ///             element an accessibility client focused last.
+  // |FlutterPlatformNodeDelegate|
+  gfx::NativeViewAccessible GetFocus() override;
+
   // |FlutterPlatformNodeDelegate|
   gfx::Rect GetBoundsRect(
       const ui::AXCoordinateSystem coordinate_system,
