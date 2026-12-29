@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 #include "flutter/testing/testing.h"
 
+#import "flutter/shell/platform/darwin/macos/framework/Headers/FlutterAppDelegate.h"
 #import "flutter/shell/platform/darwin/macos/framework/Headers/FlutterEngine.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/AccessibilityBridgeMac.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterDartProject_Internal.h"
@@ -500,6 +501,115 @@ TEST(FlutterPlatformNodeDelegateMac, TextFieldListsTheControlInsideIt) {
   NSPoint on_button = NSMakePoint(NSMidX(button_frame), NSMidY(button_frame));
   EXPECT_EQ([field_element accessibilityHitTest:on_button], native_button);
 
+  [engine shutDownEngine];
+}
+
+// Every element names the window that shows its view as its window, for a
+// native text field as well as for an ordinary control. Before, all of them
+// named the app delegate's main window, whichever window they were in.
+TEST(FlutterPlatformNodeDelegateMac, ElementsNameTheWindowOfTheirView) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  [viewController loadView];
+
+  // The app's main window is another one.
+  NSWindow* main_window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                                      styleMask:NSBorderlessWindowMask
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
+  FlutterAppDelegate* app_delegate = [[FlutterAppDelegate alloc] init];
+  app_delegate.mainFlutterWindow = main_window;
+  id<NSApplicationDelegate> previous_delegate = [NSApplication sharedApplication].delegate;
+  [NSApplication sharedApplication].delegate = app_delegate;
+
+  NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                                 styleMask:NSBorderlessWindowMask
+                                                   backing:NSBackingStoreBuffered
+                                                     defer:NO];
+  window.contentView = viewController.view;
+  engine.semanticsEnabled = YES;
+
+  auto bridge = viewController.accessibilityBridge.lock();
+  FlutterSemanticsFlags root_flags = FlutterSemanticsFlags{};
+  FlutterSemanticsFlags field_flags = FlutterSemanticsFlags{.is_text_field = true};
+  FlutterSemanticsFlags button_flags = FlutterSemanticsFlags{.is_button = true};
+
+  FlutterSemanticsNode2 root = {};
+  root.id = 0;
+  root.flags2 = &root_flags;
+  root.label = "root";
+  root.hint = "";
+  root.value = "";
+  root.increased_value = "";
+  root.decreased_value = "";
+  root.tooltip = "";
+  root.child_count = 2;
+  int32_t root_children[] = {1, 2};
+  root.children_in_traversal_order = root_children;
+  root.custom_accessibility_actions_count = 0;
+  root.identifier = "";
+  root.rect = {0, 0, 200, 100};  // LTRB
+  root.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+
+  FlutterSemanticsNode2 field = {};
+  field.id = 1;
+  field.flags2 = &field_flags;
+  field.label = "Search keywords";
+  field.hint = "";
+  field.value = "";
+  field.increased_value = "";
+  field.decreased_value = "";
+  field.tooltip = "";
+  field.text_selection_base = -1;
+  field.text_selection_extent = -1;
+  field.child_count = 0;
+  field.custom_accessibility_actions_count = 0;
+  field.identifier = "";
+  field.rect = {0, 0, 100, 40};  // LTRB
+  field.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(field);
+
+  FlutterSemanticsNode2 button = {};
+  button.id = 2;
+  button.flags2 = &button_flags;
+  button.actions = kFlutterSemanticsActionTap;
+  button.label = "Add Keyword";
+  button.hint = "";
+  button.value = "";
+  button.increased_value = "";
+  button.decreased_value = "";
+  button.tooltip = "";
+  button.text_selection_base = -1;
+  button.text_selection_extent = -1;
+  button.child_count = 0;
+  button.custom_accessibility_actions_count = 0;
+  button.identifier = "";
+  button.rect = {0, 0, 40, 40};  // LTRB
+  button.transform = {1, 0, 160, 0, 1, 0, 0, 0, 1};
+  bridge->AddFlutterSemanticsNodeUpdate(button);
+
+  bridge->CommitUpdates();
+
+  id native_root =
+      bridge->GetFlutterPlatformNodeDelegateFromID(0).lock()->GetNativeViewAccessible();
+  id native_field =
+      bridge->GetFlutterPlatformNodeDelegateFromID(1).lock()->GetNativeViewAccessible();
+  id native_button =
+      bridge->GetFlutterPlatformNodeDelegateFromID(2).lock()->GetNativeViewAccessible();
+  ASSERT_TRUE([native_field isKindOfClass:[FlutterTextField class]]);
+
+  id field_element = ((FlutterTextField*)native_field).cell;
+  for (id element in @[ native_root, field_element, native_button ]) {
+    EXPECT_EQ([element accessibilityWindow], window);
+    EXPECT_EQ([element accessibilityTopLevelUIElement], window);
+  }
+
+  // A view that has left its window names none, not the main one.
+  window.contentView = nil;
+  EXPECT_EQ([native_button accessibilityWindow], nil);
+
+  [NSApplication sharedApplication].delegate = previous_delegate;
   [engine shutDownEngine];
 }
 
