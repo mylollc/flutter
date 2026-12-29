@@ -157,6 +157,18 @@ void ImageEncodingImpeller::ConvertDlImageToSkImage(
       snapshot_delegate ? snapshot_delegate->GetAiksContext() : nullptr;
   std::unique_ptr<impeller::AiksContext> fallback_aiks_context;
   if (!aiks_context) {
+    // Constructing an AiksContext issues graphics commands, which OpenGL ES
+    // allows only with a context current. The IO thread has its resource
+    // context. The raster thread, where raster-owned images are read back, has
+    // none when the delegate could not provide an AiksContext: it has no window
+    // surface, and no snapshot surface could be created.
+    if (dl_image->owning_context() == DlImage::OwningContext::kRaster &&
+        impeller_context->GetBackendType() ==
+            impeller::Context::BackendType::kOpenGLES) {
+      encode_task(fml::Status(fml::StatusCode::kFailedPrecondition,
+                              "Failed to bind a render context."));
+      return;
+    }
     fallback_aiks_context =
         std::make_unique<impeller::AiksContext>(impeller_context, nullptr);
     aiks_context = {fallback_aiks_context.get(), [](auto*) {}};

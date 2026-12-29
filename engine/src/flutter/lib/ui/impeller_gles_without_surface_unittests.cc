@@ -402,6 +402,92 @@ TEST_F(ShellTest, ImageToByteDataWithoutSurfaceOnImpellerGLES) {
   DestroyShell(std::move(shell), task_runners);
 }
 
+// If no snapshot surface can be created any more by the time a raster-owned
+// image is read back, no context can be made current, so `Image.toByteData`
+// must fail rather than construct a fallback AiksContext. Otherwise, in
+// unoptimized builds this stops at the FML_DCHECK in
+// ReactorGLES::CreateUntrackedHandle.
+TEST_F(ShellTest,
+       ImageToByteDataWithoutSurfaceFailsWithoutSnapshotSurfaceOnImpellerGLES) {
+  FakeGLESContext gles = CreateFakeGLESContext();
+  ASSERT_TRUE(gles.context);
+  ASSERT_TRUE(
+      std::static_pointer_cast<impeller::Context>(gles.context)->IsValid());
+
+  Settings settings = CreateSettingsForFixture();
+  settings.enable_impeller = true;
+  TaskRunners task_runners("test",                  // label
+                           GetCurrentTaskRunner(),  // platform
+                           CreateNewThread(),       // raster
+                           CreateNewThread(),       // ui
+                           CreateNewThread()        // io
+  );
+
+  // Used only on the raster thread. Cleared once the Dart side has its image, so
+  // `Picture.toImage` finds a snapshot surface and the readback doesn't.
+  bool can_create_snapshot_surface = true;
+  std::unique_ptr<Shell> shell = CreateShell({
+      .settings = settings,
+      .task_runners = task_runners,
+      .platform_view_create_callback =
+          [&](Shell& shell) -> std::unique_ptr<PlatformView> {
+        auto producer = std::make_unique<MockSnapshotSurfaceProducer>();
+        MockSnapshotSurfaceProducer* producer_ptr = producer.get();
+        auto platform_view = std::make_unique<NoSurfaceGLESPlatformView>(
+            shell, shell.GetTaskRunners(), gles.context, gles.egl,
+            std::move(producer));
+        EXPECT_CALL(*producer_ptr, CreateSnapshotSurface())
+            .Times(AtLeast(2))
+            .WillRepeatedly([&, delegate = platform_view.get()]()
+                                -> std::unique_ptr<Surface> {
+              if (!can_create_snapshot_surface) {
+                return nullptr;
+              }
+              return FakePbufferSnapshotSurfaceProducer(delegate, gles.context,
+                                                        gles.egl)
+                  .CreateSnapshotSurface();
+            });
+        return platform_view;
+      },
+  });
+  ASSERT_TRUE(shell->IsSetup());
+  // Deliberately no PlatformViewNotifyCreated(): the rasterizer has no
+  // surface.
+
+  AddNativeCallback("ClearCurrentGLContext",
+                    CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
+                      fml::AutoResetWaitableEvent cleared;
+                      task_runners.GetRasterTaskRunner()->PostTask([&] {
+                        gles.egl->ClearCurrent();
+                        can_create_snapshot_surface = false;
+                        cleared.Signal();
+                      });
+                      cleared.Wait();
+                    }));
+
+  fml::AutoResetWaitableEvent latch;
+  std::optional<std::string> error;
+  AddNativeCallback(
+      "ToByteDataResult", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
+        Dart_Handle error_handle = Dart_GetNativeArgument(args, 1);
+        if (!Dart_IsNull(error_handle)) {
+          error = tonic::DartConverter<std::string>::FromDart(error_handle);
+        }
+        latch.Signal();
+      }));
+
+  auto configuration = RunConfiguration::InferFromSettings(settings);
+  configuration.SetEntrypoint("imageToByteDataWithoutSurface");
+  shell->RunEngine(std::move(configuration), [](auto result) {
+    ASSERT_EQ(result, Engine::RunStatus::Success);
+  });
+
+  latch.Wait();
+  EXPECT_NE(error, std::nullopt);
+
+  DestroyShell(std::move(shell), task_runners);
+}
+
 // If no snapshot surface can be created, no context can be made current, so
 // the snapshot must fail rather than construct an AiksContext. Otherwise, in
 // unoptimized builds this stops at the FML_DCHECK in
