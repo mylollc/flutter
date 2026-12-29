@@ -23,6 +23,10 @@ constexpr int64_t kImplicitViewId = 0ll;
   return YES;
 }
 
+- (id)focusedAccessibilityElementInView:(NSView*)view {
+  return nil;
+}
+
 @end
 
 TEST(FlutterView, ShouldInheritContentsScaleReturnsYes) {

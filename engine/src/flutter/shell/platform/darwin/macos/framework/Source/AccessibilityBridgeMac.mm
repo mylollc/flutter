@@ -275,6 +275,24 @@ AccessibilityBridgeMac::MacOSEventsFromAXEvent(ui::AXEventGenerator::Event event
           [native_node isKindOfClass:[FlutterTextField class]]) {
         [(FlutterTextField*)native_node startEditing];
       }
+      // The other controls are not AppKit responders, so AppKit doesn't notice
+      // that focus moved to one, nor always that it came back from one to a text
+      // field: it says nothing when the field is the last element it reported
+      // itself. A window that isn't the key window has no keyboard focus to
+      // report: AppKit asks for the focused element when it becomes key
+      // (-[FlutterView accessibilityFocusedUIElement]).
+      if (view_controller_.view.window.isKeyWindow) {
+        gfx::NativeViewAccessible focused = mac_platform_node_delegate->GetFocus();
+        if (focused) {
+          events.push_back({
+              .name = NSAccessibilityFocusedUIElementChangedNotification,
+              // The native view of a text field is not an element itself, its
+              // cell is.
+              .target = NSAccessibilityUnignoredDescendant(focused),
+              .user_info = nil,
+          });
+        }
+      }
       break;
     case ui::AXEventGenerator::Event::CHILDREN_CHANGED: {
       // NSAccessibilityCreatedNotification seems to be the only way to let

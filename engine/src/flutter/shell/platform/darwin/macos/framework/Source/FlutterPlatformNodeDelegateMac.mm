@@ -86,6 +86,23 @@ gfx::NativeViewAccessible FlutterPlatformNodeDelegateMac::GetParent() {
   return parent;
 }
 
+gfx::NativeViewAccessible FlutterPlatformNodeDelegateMac::GetFocus() {
+  auto bridge_ptr = bridge_.lock();
+  NSCAssert(bridge_ptr, @"Accessibility bridge in flutter engine must not be null.");
+  // The tree keeps the id of a focused node that has since been removed, so the
+  // id alone does not mean that a node has focus.
+  const ui::AXNode* focused = bridge_ptr->GetNodeFromTree(bridge_ptr->GetAXTreeData().focus_id);
+  if (focused && focused->IsIgnored()) {
+    // An ignored node is not in the tree that macOS sees.
+    focused = focused->GetUnignoredParent();
+  }
+  if (!focused) {
+    return FlutterPlatformNodeDelegate::GetFocus();
+  }
+  auto focused_delegate = bridge_ptr->GetFlutterPlatformNodeDelegateFromID(focused->id()).lock();
+  return focused_delegate ? focused_delegate->GetNativeViewAccessible() : nil;
+}
+
 gfx::Rect FlutterPlatformNodeDelegateMac::GetBoundsRect(
     const ui::AXCoordinateSystem coordinate_system,
     const ui::AXClippingBehavior clipping_behavior,

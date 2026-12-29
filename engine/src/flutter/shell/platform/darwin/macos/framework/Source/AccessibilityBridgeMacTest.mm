@@ -6,6 +6,7 @@
 
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterDartProject_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterEngine_Internal.h"
+#import "flutter/shell/platform/darwin/macos/framework/Source/FlutterView.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController_Internal.h"
 #include "flutter/testing/autoreleasepool_test.h"
 #include "flutter/testing/testing.h"
@@ -53,6 +54,17 @@ class AccessibilityBridgeMacSpy : public AccessibilityBridgeMac {
 }
 @end
 
+// A window whose key state the test sets: a window in a test never becomes key.
+@interface AccessibilityBridgeTestWindow : NSWindow
+@property(nonatomic) BOOL testKeyWindow;
+@end
+
+@implementation AccessibilityBridgeTestWindow
+- (BOOL)isKeyWindow {
+  return self.testKeyWindow;
+}
+@end
+
 namespace flutter::testing {
 
 namespace {
@@ -73,21 +85,23 @@ class AccessibilityBridgeMacWindowTest : public AutoreleasePoolTest {
  public:
   AccessibilityBridgeMacWindowTest() {
     if (!gWindow_) {
-      gWindow_ = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
-                                             styleMask:NSBorderlessWindowMask
-                                               backing:NSBackingStoreBuffered
-                                                 defer:NO];
+      gWindow_ =
+          [[AccessibilityBridgeTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                                           styleMask:NSBorderlessWindowMask
+                                                             backing:NSBackingStoreBuffered
+                                                               defer:NO];
     }
+    gWindow_.testKeyWindow = NO;
   }
 
-  NSWindow* GetWindow() const { return gWindow_; }
+  AccessibilityBridgeTestWindow* GetWindow() const { return gWindow_; }
 
  private:
-  static NSWindow* gWindow_;
+  static AccessibilityBridgeTestWindow* gWindow_;
   FML_DISALLOW_COPY_AND_ASSIGN(AccessibilityBridgeMacWindowTest);
 };
 
-NSWindow* AccessibilityBridgeMacWindowTest::gWindow_ = nil;
+AccessibilityBridgeTestWindow* AccessibilityBridgeMacWindowTest::gWindow_ = nil;
 
 // Test-specific name for AutoreleasePoolTest fixture.
 using AccessibilityBridgeMacTest = AutoreleasePoolTest;
@@ -402,6 +416,117 @@ TEST_F(AccessibilityBridgeMacWindowTest, AnnouncesDialogWhenFocusMovesIntoIt) {
   focus(2);
   ASSERT_EQ(bridge->actual_announcements.count, 2u);
   EXPECT_TRUE([bridge->actual_announcements[1] isEqualToString:expected]);
+
+  [engine shutDownEngine];
+}
+
+// The controls in a Flutter view are not AppKit responders, so the bridge tells
+// macOS when keyboard focus moves to one, and the view answers with that
+// control when it is asked for the focused element. Before, macOS went on
+// reporting the whole view as focused.
+//
+//                  root (0)
+//          /       |        |         \
+//  button (1)  row (2)  group (3)  text field (5)
+//                           |
+//                   nothing to say (4)
+TEST_F(AccessibilityBridgeMacWindowTest, ReportsTheControlWithKeyboardFocus) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  AccessibilityBridgeTestWindow* window = GetWindow();
+  window.contentView = viewController.view;
+  window.testKeyWindow = YES;
+
+  engine.semanticsEnabled = YES;
+  auto bridge = std::static_pointer_cast<AccessibilityBridgeMacSpy>(
+      viewController.accessibilityBridge.lock());
+
+  // Sends the tree with keyboard focus on the given node.
+  auto update = [&bridge](int32_t focused_id) {
+    int32_t root_children[] = {1, 2, 3, 5};
+    int32_t group_children[] = {4};
+    const char* labels[] = {"root", "Clear search", "GPS Logger", "Group", "", "Search"};
+    FlutterSemanticsFlags flags[6] = {};
+    for (int32_t id = 0; id < 6; id++) {
+      flags[id].is_button = id == 1;
+      flags[id].is_text_field = id == 5;
+      flags[id].is_focused = id == focused_id ? FlutterTristate::kFlutterTristateTrue
+                                              : FlutterTristate::kFlutterTristateFalse;
+      FlutterSemanticsNode2 node = {};
+      node.id = id;
+      node.flags2 = &flags[id];
+      // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+      node.actions = static_cast<FlutterSemanticsAction>(0);
+      node.text_selection_base = -1;
+      node.text_selection_extent = -1;
+      node.label = labels[id];
+      node.hint = "";
+      node.value = "";
+      node.increased_value = "";
+      node.decreased_value = "";
+      node.tooltip = "";
+      node.child_count = id == 0 ? 4 : (id == 3 ? 1 : 0);
+      node.children_in_traversal_order =
+          id == 0 ? root_children : (id == 3 ? group_children : nullptr);
+      node.custom_accessibility_actions_count = 0;
+      node.identifier = "";
+      node.rect = {0, 0, 100, 100};  // LTRB
+      node.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+      bridge->AddFlutterSemanticsNodeUpdate(node);
+    }
+    [bridge->actual_notifications removeAllObjects];
+    bridge->CommitUpdates();
+  };
+  auto element = [&bridge](int32_t node_id) -> id {
+    return bridge->GetFlutterPlatformNodeDelegateFromID(node_id).lock()->GetNativeViewAccessible();
+  };
+  auto notified = [&bridge]() -> id {
+    return bridge->actual_notifications[NSAccessibilityFocusedUIElementChangedNotification];
+  };
+  FlutterView* view = viewController.flutterView;
+
+  // Nothing in the view has focus, so the view itself is the answer.
+  update(-1);
+  EXPECT_EQ(notified(), nil);
+  EXPECT_EQ([view accessibilityFocusedUIElement], view);
+
+  // Tab to the button, then to the row, which is plain text to macOS.
+  update(1);
+  EXPECT_EQ(notified(), element(1));
+  EXPECT_EQ([view accessibilityFocusedUIElement], element(1));
+  EXPECT_TRUE([element(1) isAccessibilityFocused]);
+  EXPECT_FALSE([element(2) isAccessibilityFocused]);
+
+  update(2);
+  EXPECT_EQ(notified(), element(2));
+  EXPECT_EQ([view accessibilityFocusedUIElement], element(2));
+  EXPECT_FALSE([element(1) isAccessibilityFocused]);
+  EXPECT_TRUE([element(2) isAccessibilityFocused]);
+
+  // macOS never sees a node without any text, so its group is reported.
+  update(4);
+  EXPECT_EQ(notified(), element(3));
+  EXPECT_EQ([view accessibilityFocusedUIElement], element(3));
+
+  // The native view of a text field is ignored, its cell is the element. Coming
+  // back to the field is news each time, also where AppKit says nothing.
+  id field = ((NSTextField*)element(5)).cell;
+  for (int i = 0; i < 2; i++) {
+    update(5);
+    EXPECT_EQ(notified(), field);
+    EXPECT_EQ([view accessibilityFocusedUIElement], field);
+
+    update(1);
+    EXPECT_EQ(notified(), element(1));
+    EXPECT_EQ([view accessibilityFocusedUIElement], element(1));
+  }
+
+  // Focus that moves in a window that isn't the key window is no news, but the
+  // view knows it for when its window becomes key.
+  window.testKeyWindow = NO;
+  update(2);
+  EXPECT_EQ(notified(), nil);
+  EXPECT_EQ([view accessibilityFocusedUIElement], element(2));
 
   [engine shutDownEngine];
 }
