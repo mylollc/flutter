@@ -154,6 +154,59 @@ TEST(FlutterPlatformNodeDelegateMac, SelectableTextWithoutSelectionReturnZeroRan
   EXPECT_EQ(selection.length, 0u);
 }
 
+// A read-only text field with a label ("Dimensions") and a value is static text
+// to macOS. The value is its text, and the label its name. macOS used to get the
+// label as the text and the value nowhere.
+TEST(FlutterPlatformNodeDelegateMac, ReadOnlyTextFieldHasItsNameAndItsValue) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  [viewController loadView];
+  engine.semanticsEnabled = YES;
+  auto bridge = viewController.accessibilityBridge.lock();
+  FlutterSemanticsNode2 root = {};
+  FlutterSemanticsFlags flags = FlutterSemanticsFlags{.is_text_field = true, .is_read_only = true};
+  root.id = 0;
+  root.flags2 = &flags;
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  root.actions = static_cast<FlutterSemanticsAction>(0);
+  // The end of the value, which is longer than the label.
+  root.text_selection_base = 7;
+  root.text_selection_extent = 11;
+  root.label = "Dimensions";
+  root.hint = "";
+  root.value = "8192 x 5464";
+  root.increased_value = "";
+  root.decreased_value = "";
+  root.tooltip = "";
+  root.child_count = 0;
+  root.custom_accessibility_actions_count = 0;
+  root.identifier = "";
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+  bridge->CommitUpdates();
+
+  NSAccessibilityElement* native_accessibility =
+      bridge->GetFlutterPlatformNodeDelegateFromID(0).lock()->GetNativeViewAccessible();
+  ASSERT_NE(native_accessibility, nil);
+  EXPECT_TRUE(
+      [native_accessibility.accessibilityRole isEqualToString:NSAccessibilityStaticTextRole]);
+  EXPECT_TRUE([native_accessibility.accessibilityValue isEqualToString:@"8192 x 5464"]);
+  EXPECT_TRUE([native_accessibility.accessibilityLabel isEqualToString:@"Dimensions"]);
+  // VoiceOver reads the label and the title, so the name is in one of them only.
+  EXPECT_EQ(native_accessibility.accessibilityTitle.length, 0u);
+  EXPECT_TRUE([native_accessibility.accessibilitySelectedText isEqualToString:@"5464"]);
+
+  // Without a value the label is the text, as for any other text.
+  root.text_selection_base = -1;
+  root.text_selection_extent = -1;
+  root.value = "";
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+  bridge->CommitUpdates();
+  EXPECT_TRUE([native_accessibility.accessibilityValue isEqualToString:@"Dimensions"]);
+  EXPECT_EQ(native_accessibility.accessibilityLabel.length, 0u);
+
+  [engine shutDownEngine];
+}
+
 // MOCK_ENGINE_PROC is leaky by design
 // NOLINTBEGIN(clang-analyzer-core.StackAddressEscape)
 

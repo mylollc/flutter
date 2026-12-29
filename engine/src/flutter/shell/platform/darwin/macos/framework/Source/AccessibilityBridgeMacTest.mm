@@ -225,6 +225,57 @@ TEST_F(AccessibilityBridgeMacWindowTest, NonZeroRootNodeId) {
   [engine shutDownEngine];
 }
 
+// A read-only or disabled text field is static text to macOS, with no
+// FlutterTextField behind it. A new value used to be handed to one all the same,
+// which ended the app (https://github.com/flutter/flutter/issues/196761).
+TEST_F(AccessibilityBridgeMacWindowTest,
+       ReadOnlyTextFieldValueChangeSendsValueChangedNotification) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  GetWindow().contentView = viewController.view;
+
+  engine.semanticsEnabled = YES;
+  auto bridge = std::static_pointer_cast<AccessibilityBridgeMacSpy>(
+      viewController.accessibilityBridge.lock());
+
+  FlutterSemanticsFlags read_only = {.is_text_field = true, .is_read_only = true};
+  FlutterSemanticsFlags disabled = {.is_enabled = FlutterTristate::kFlutterTristateFalse,
+                                    .is_text_field = true};
+  for (FlutterSemanticsFlags* flags : {&read_only, &disabled}) {
+    FlutterSemanticsNode2 root = {};
+    root.id = 0;
+    root.flags2 = flags;
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    root.actions = static_cast<FlutterSemanticsAction>(0);
+    root.text_selection_base = -1;
+    root.text_selection_extent = -1;
+    root.label = "Dimensions";
+    root.hint = "";
+    root.value = "8192 × 5464";
+    root.increased_value = "";
+    root.decreased_value = "";
+    root.tooltip = "";
+    root.child_count = 0;
+    root.custom_accessibility_actions_count = 0;
+    root.identifier = "";
+    bridge->AddFlutterSemanticsNodeUpdate(root);
+    bridge->CommitUpdates();
+
+    id native_node =
+        bridge->GetFlutterPlatformNodeDelegateFromID(0).lock()->GetNativeViewAccessible();
+    ASSERT_TRUE([[native_node className] isEqualToString:@"AXPlatformNodeCocoa"]);
+
+    [bridge->actual_notifications removeAllObjects];
+    root.value = "9504 × 6336";
+    bridge->AddFlutterSemanticsNodeUpdate(root);
+    bridge->CommitUpdates();
+
+    EXPECT_EQ(bridge->actual_notifications[NSAccessibilityValueChangedNotification], native_node);
+    EXPECT_TRUE([[native_node accessibilityValue] isEqualToString:@"9504 × 6336"]);
+  }
+  [engine shutDownEngine];
+}
+
 TEST_F(AccessibilityBridgeMacTest, DoesNotSendAccessibilityCreateNotificationWhenHeadless) {
   FlutterViewController* viewController = CreateTestViewController();
   FlutterEngine* engine = viewController.engine;
