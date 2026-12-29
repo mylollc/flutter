@@ -170,8 +170,11 @@ AccessibilityBridgeMac::MacOSEventsFromAXEvent(ui::AXEventGenerator::Event event
         // first responder.
         id native_text_field = mac_platform_node_delegate->GetNativeViewAccessible();
         FML_DCHECK([native_text_field isKindOfClass:FlutterTextField.class]);
-        id focused = mac_platform_node_delegate->GetFocus();
-        if (!focused || native_text_field == focused) {
+        // Only for the field with keyboard focus. The value of a field can also
+        // change as focus leaves it (Escape clears a search box and leaves it).
+        // Were the field made first responder again then, it would take every
+        // key, and Flutter, which has stopped editing it, would get none.
+        if (GetAXTreeData().focus_id == ax_node.id()) {
           [(FlutterTextField*)native_text_field startEditing];
         }
         break;

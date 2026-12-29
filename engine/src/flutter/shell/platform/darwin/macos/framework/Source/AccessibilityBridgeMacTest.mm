@@ -531,4 +531,65 @@ TEST_F(AccessibilityBridgeMacWindowTest, ReportsTheControlWithKeyboardFocus) {
   [engine shutDownEngine];
 }
 
+// Escape in a search box clears it and takes focus away from it, in one update.
+// The new value must not make the field first responder again: it would then
+// take every key, and Flutter, which has stopped editing it, would get none.
+TEST_F(AccessibilityBridgeMacWindowTest, TextFieldThatLostFocusLeavesTheKeyboardAlone) {
+  FlutterViewController* viewController = CreateTestViewController();
+  FlutterEngine* engine = viewController.engine;
+  AccessibilityBridgeTestWindow* window = GetWindow();
+  window.contentView = viewController.view;
+
+  engine.semanticsEnabled = YES;
+  auto bridge = std::static_pointer_cast<AccessibilityBridgeMacSpy>(
+      viewController.accessibilityBridge.lock());
+
+  auto update = [&bridge](const char* value, bool focused) {
+    int32_t root_children[] = {1};
+    FlutterSemanticsFlags flags[2] = {};
+    for (int32_t id = 0; id < 2; id++) {
+      flags[id].is_text_field = id == 1;
+      flags[id].is_focused = id == 1 && focused ? FlutterTristate::kFlutterTristateTrue
+                                                : FlutterTristate::kFlutterTristateFalse;
+      FlutterSemanticsNode2 node = {};
+      node.id = id;
+      node.flags2 = &flags[id];
+      // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+      node.actions = static_cast<FlutterSemanticsAction>(0);
+      node.text_selection_base = -1;
+      node.text_selection_extent = -1;
+      node.label = id == 0 ? "root" : "Search";
+      node.hint = "";
+      node.value = id == 0 ? "" : value;
+      node.increased_value = "";
+      node.decreased_value = "";
+      node.tooltip = "";
+      node.child_count = id == 0 ? 1 : 0;
+      node.children_in_traversal_order = id == 0 ? root_children : nullptr;
+      node.custom_accessibility_actions_count = 0;
+      node.identifier = "";
+      node.rect = {0, 0, 100, 100};  // LTRB
+      node.transform = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+      bridge->AddFlutterSemanticsNodeUpdate(node);
+    }
+    bridge->CommitUpdates();
+  };
+  FlutterView* view = viewController.flutterView;
+
+  update("home", true);
+  NSTextField* field = (NSTextField*)bridge->GetFlutterPlatformNodeDelegateFromID(1)
+                           .lock()
+                           ->GetNativeViewAccessible();
+  EXPECT_NE(field.currentEditor, nil);
+
+  // Flutter stops editing the field, then the update with the new value comes.
+  [window makeFirstResponder:view];
+  EXPECT_EQ(field.currentEditor, nil);
+  update("", false);
+  EXPECT_EQ(field.currentEditor, nil);
+  EXPECT_EQ(window.firstResponder, view);
+
+  [engine shutDownEngine];
+}
+
 }  // namespace flutter::testing
