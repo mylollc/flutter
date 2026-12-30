@@ -679,6 +679,473 @@ TEST(AccessibilityBridgeTest, CanReparentNodeWithChild) {
               Contains(ui::AXEventGenerator::Event::ROLE_CHANGED).Times(1));
 }
 
+// Verify that one update can move a node out of a subtree that another move in
+// the same update detaches from the tree.
+// See: https://github.com/flutter/flutter/issues/175041
+TEST(AccessibilityBridgeTest, CanReparentNodeInsideReparentedSubtree) {
+  // The bridge processes pending nodes in hash map order, so try both orders.
+  for (bool add_inner_move_first : {false, true}) {
+    SCOPED_TRACE(add_inner_move_first);
+    std::shared_ptr<TestAccessibilityBridge> bridge =
+        std::make_shared<TestAccessibilityBridge>();
+
+    // 0 -> 1 -> 2 -> 3 -> 4
+    std::vector<int32_t> node0_children{1};
+    std::vector<int32_t> node1_children{2};
+    std::vector<int32_t> node2_children{3};
+    std::vector<int32_t> node3_children{4};
+    FlutterSemanticsNode2 node0 =
+        CreateSemanticsNode(0, "node 0", &node0_children);
+    FlutterSemanticsNode2 node1 =
+        CreateSemanticsNode(1, "node 1", &node1_children);
+    FlutterSemanticsNode2 node2 =
+        CreateSemanticsNode(2, "node 2", &node2_children);
+    FlutterSemanticsNode2 node3 =
+        CreateSemanticsNode(3, "node 3", &node3_children);
+    FlutterSemanticsNode2 node4 = CreateSemanticsNode(4, "node 4");
+
+    bridge->AddFlutterSemanticsNodeUpdate(node0);
+    bridge->AddFlutterSemanticsNodeUpdate(node1);
+    bridge->AddFlutterSemanticsNodeUpdate(node2);
+    bridge->AddFlutterSemanticsNodeUpdate(node3);
+    bridge->AddFlutterSemanticsNodeUpdate(node4);
+    bridge->CommitUpdates();
+
+    // New node 11 is inserted between 1 and 2, and node 4 moves from 3 to new
+    // node 12 under 11:
+    // 0 -> 1 -> 11 -> 2 -> 3
+    //             \-> 12 -> 4
+    std::vector<int32_t> new_node1_children{11};
+    node1.child_count = new_node1_children.size();
+    node1.children_in_traversal_order = new_node1_children.data();
+    node3.child_count = 0;
+    node3.children_in_traversal_order = nullptr;
+    std::vector<int32_t> node11_children{2, 12};
+    FlutterSemanticsNode2 node11 =
+        CreateSemanticsNode(11, "node 11", &node11_children);
+    std::vector<int32_t> node12_children{4};
+    FlutterSemanticsNode2 node12 =
+        CreateSemanticsNode(12, "node 12", &node12_children);
+
+    std::vector<const FlutterSemanticsNode2*> outer_move{&node1, &node11,
+                                                         &node2};
+    std::vector<const FlutterSemanticsNode2*> inner_move{&node3, &node12,
+                                                         &node4};
+    if (add_inner_move_first) {
+      std::swap(outer_move, inner_move);
+    }
+    for (const FlutterSemanticsNode2* node : outer_move) {
+      bridge->AddFlutterSemanticsNodeUpdate(*node);
+    }
+    for (const FlutterSemanticsNode2* node : inner_move) {
+      bridge->AddFlutterSemanticsNodeUpdate(*node);
+    }
+    bridge->CommitUpdates();
+
+    auto node1_delegate =
+        bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
+    auto node11_delegate =
+        bridge->GetFlutterPlatformNodeDelegateFromID(11).lock();
+    auto node2_delegate =
+        bridge->GetFlutterPlatformNodeDelegateFromID(2).lock();
+    auto node3_delegate =
+        bridge->GetFlutterPlatformNodeDelegateFromID(3).lock();
+    auto node12_delegate =
+        bridge->GetFlutterPlatformNodeDelegateFromID(12).lock();
+    auto node4_delegate =
+        bridge->GetFlutterPlatformNodeDelegateFromID(4).lock();
+    ASSERT_TRUE(node1_delegate);
+    ASSERT_TRUE(node11_delegate);
+    ASSERT_TRUE(node2_delegate);
+    ASSERT_TRUE(node3_delegate);
+    ASSERT_TRUE(node12_delegate);
+    ASSERT_TRUE(node4_delegate);
+
+    EXPECT_EQ(node1_delegate->GetData().child_ids, std::vector<int32_t>({11}));
+    EXPECT_EQ(node11_delegate->GetData().child_ids,
+              std::vector<int32_t>({2, 12}));
+    EXPECT_EQ(node2_delegate->GetData().child_ids, std::vector<int32_t>({3}));
+    EXPECT_EQ(node3_delegate->GetChildCount(), 0);
+    EXPECT_EQ(node12_delegate->GetData().child_ids, std::vector<int32_t>({4}));
+    EXPECT_EQ(node4_delegate->GetName(), "node 4");
+
+    // A later update must still be applied.
+    node4.label = "node 4 updated";
+    bridge->AddFlutterSemanticsNodeUpdate(node4);
+    bridge->CommitUpdates();
+
+    node4_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(4).lock();
+    ASSERT_TRUE(node4_delegate);
+    EXPECT_EQ(node4_delegate->GetName(), "node 4 updated");
+  }
+}
+
+// Verify that a reparented node keeps the descendants that Flutter sent nothing
+// about, because they did not change.
+TEST(AccessibilityBridgeTest, ReparentedNodeKeepsUnsentDescendants) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  // 0 -> 1 -> 3 -> 4 -> 5
+  //  \-> 2          \-> 6
+  std::vector<int32_t> node0_children{1, 2};
+  std::vector<int32_t> node1_children{3};
+  std::vector<int32_t> node3_children{4};
+  std::vector<int32_t> node4_children{5, 6};
+  FlutterSemanticsNode2 node0 =
+      CreateSemanticsNode(0, "node 0", &node0_children);
+  FlutterSemanticsNode2 node1 =
+      CreateSemanticsNode(1, "node 1", &node1_children);
+  FlutterSemanticsNode2 node2 = CreateSemanticsNode(2, "node 2");
+  FlutterSemanticsNode2 node3 =
+      CreateSemanticsNode(3, "node 3", &node3_children);
+  FlutterSemanticsNode2 node4 =
+      CreateSemanticsNode(4, "node 4", &node4_children);
+  FlutterSemanticsNode2 node5 = CreateSemanticsNode(5, "node 5");
+  FlutterSemanticsNode2 node6 = CreateSemanticsNode(6, "node 6");
+  for (const FlutterSemanticsNode2* node :
+       {&node0, &node1, &node2, &node3, &node4, &node5, &node6}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  // Node 3 moves from 1 to 2. Of the nodes under it only 5 changed.
+  node1.child_count = 0;
+  node1.children_in_traversal_order = nullptr;
+  std::vector<int32_t> node2_children{3};
+  node2.child_count = node2_children.size();
+  node2.children_in_traversal_order = node2_children.data();
+  node5.label = "node 5 updated";
+  for (const FlutterSemanticsNode2* node : {&node1, &node2, &node3, &node5}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  auto node2_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(2).lock();
+  auto node3_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(3).lock();
+  auto node4_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(4).lock();
+  auto node5_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(5).lock();
+  auto node6_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(6).lock();
+  ASSERT_TRUE(node2_delegate);
+  ASSERT_TRUE(node3_delegate);
+  ASSERT_TRUE(node4_delegate);
+  ASSERT_TRUE(node5_delegate);
+  ASSERT_TRUE(node6_delegate);
+  EXPECT_EQ(node2_delegate->GetData().child_ids, std::vector<int32_t>({3}));
+  EXPECT_EQ(node3_delegate->GetData().child_ids, std::vector<int32_t>({4}));
+  EXPECT_EQ(node4_delegate->GetData().child_ids, std::vector<int32_t>({5, 6}));
+  EXPECT_EQ(node4_delegate->GetName(), "node 4");
+  EXPECT_EQ(node5_delegate->GetName(), "node 5 updated");
+  EXPECT_EQ(node6_delegate->GetName(), "node 6");
+}
+
+// Verify that a node can move out of a reparented subtree when Flutter sent
+// nothing about its old parent's other children, or about the moved nodes.
+TEST(AccessibilityBridgeTest, CanMoveNodeOutOfUnsentReparentedSubtree) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  // 0 -> 1 -> 3 -> 4 -> 5
+  //  \-> 2          \-> 6 -> 8
+  //  \-> 7
+  std::vector<int32_t> node0_children{1, 2, 7};
+  std::vector<int32_t> node1_children{3};
+  std::vector<int32_t> node3_children{4};
+  std::vector<int32_t> node4_children{5, 6};
+  std::vector<int32_t> node6_children{8};
+  FlutterSemanticsNode2 node0 =
+      CreateSemanticsNode(0, "node 0", &node0_children);
+  FlutterSemanticsNode2 node1 =
+      CreateSemanticsNode(1, "node 1", &node1_children);
+  FlutterSemanticsNode2 node2 = CreateSemanticsNode(2, "node 2");
+  FlutterSemanticsNode2 node3 =
+      CreateSemanticsNode(3, "node 3", &node3_children);
+  FlutterSemanticsNode2 node4 =
+      CreateSemanticsNode(4, "node 4", &node4_children);
+  FlutterSemanticsNode2 node5 = CreateSemanticsNode(5, "node 5");
+  FlutterSemanticsNode2 node6 =
+      CreateSemanticsNode(6, "node 6", &node6_children);
+  FlutterSemanticsNode2 node7 = CreateSemanticsNode(7, "node 7");
+  FlutterSemanticsNode2 node8 = CreateSemanticsNode(8, "node 8");
+  for (const FlutterSemanticsNode2* node :
+       {&node0, &node1, &node2, &node3, &node4, &node5, &node6, &node7,
+        &node8}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  // Node 3 moves from 1 to 2, and node 6 moves out of 3's subtree to 7.
+  node1.child_count = 0;
+  node1.children_in_traversal_order = nullptr;
+  std::vector<int32_t> node2_children{3};
+  node2.child_count = node2_children.size();
+  node2.children_in_traversal_order = node2_children.data();
+  std::vector<int32_t> node7_children{6};
+  node7.child_count = node7_children.size();
+  node7.children_in_traversal_order = node7_children.data();
+  for (const FlutterSemanticsNode2* node : {&node1, &node2, &node7}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  auto node2_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(2).lock();
+  auto node4_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(4).lock();
+  auto node6_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(6).lock();
+  auto node7_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(7).lock();
+  auto node8_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(8).lock();
+  ASSERT_TRUE(node2_delegate);
+  ASSERT_TRUE(node4_delegate);
+  ASSERT_TRUE(node6_delegate);
+  ASSERT_TRUE(node7_delegate);
+  ASSERT_TRUE(node8_delegate);
+  EXPECT_EQ(node2_delegate->GetData().child_ids, std::vector<int32_t>({3}));
+  EXPECT_EQ(node4_delegate->GetData().child_ids, std::vector<int32_t>({5}));
+  EXPECT_EQ(node7_delegate->GetData().child_ids, std::vector<int32_t>({6}));
+  EXPECT_EQ(node6_delegate->GetData().child_ids, std::vector<int32_t>({8}));
+  EXPECT_EQ(node8_delegate->GetName(), "node 8");
+}
+
+// Verify that a node that no node lists doesn't stop the rest of its update,
+// and that it appears once a node lists it.
+TEST(AccessibilityBridgeTest, HoldsNodeThatNoNodeLists) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  std::vector<int32_t> node0_children{1};
+  FlutterSemanticsNode2 node0 =
+      CreateSemanticsNode(0, "node 0", &node0_children);
+  FlutterSemanticsNode2 node1 = CreateSemanticsNode(1, "node 1");
+  bridge->AddFlutterSemanticsNodeUpdate(node0);
+  bridge->AddFlutterSemanticsNodeUpdate(node1);
+  bridge->CommitUpdates();
+
+  // Nothing lists node 2, so nothing leads to node 3 either.
+  std::vector<int32_t> node2_children{3};
+  FlutterSemanticsNode2 node2 =
+      CreateSemanticsNode(2, "node 2", &node2_children);
+  FlutterSemanticsNode2 node3 = CreateSemanticsNode(3, "node 3");
+  std::vector<int32_t> custom_action_ids{7};
+  node3.actions = kFlutterSemanticsActionCustomAction;
+  node3.custom_accessibility_actions_count = custom_action_ids.size();
+  node3.custom_accessibility_actions = custom_action_ids.data();
+  FlutterSemanticsCustomAction2 custom_action = {
+      .struct_size = sizeof(FlutterSemanticsCustomAction2),
+      .id = 7,
+      .override_action = static_cast<FlutterSemanticsAction>(0),
+      .label = "archive",
+      .hint = "",
+  };
+  node1.label = "node 1 updated";
+  for (const FlutterSemanticsNode2* node : {&node1, &node2, &node3}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->AddFlutterSemanticsCustomActionUpdate(custom_action);
+  bridge->CommitUpdates();
+
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  EXPECT_EQ(bridge->GetFlutterPlatformNodeDelegateFromID(1).lock()->GetName(),
+            "node 1 updated");
+  EXPECT_FALSE(bridge->GetFlutterPlatformNodeDelegateFromID(2).lock());
+  EXPECT_FALSE(bridge->GetFlutterPlatformNodeDelegateFromID(3).lock());
+
+  // Flutter sends only the node that lists it now.
+  std::vector<int32_t> node1_children{2};
+  node1.child_count = node1_children.size();
+  node1.children_in_traversal_order = node1_children.data();
+  bridge->AddFlutterSemanticsNodeUpdate(node1);
+  bridge->CommitUpdates();
+
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  auto node2_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(2).lock();
+  auto node3_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(3).lock();
+  ASSERT_TRUE(node2_delegate);
+  ASSERT_TRUE(node3_delegate);
+  EXPECT_EQ(node2_delegate->GetName(), "node 2");
+  EXPECT_EQ(node3_delegate->GetName(), "node 3");
+  EXPECT_THAT(node3_delegate->GetData().GetStringListAttribute(
+                  ax::mojom::StringListAttribute::kCustomActionDescriptions),
+              Contains("archive"));
+}
+
+// Verify that a node that loses its parent comes back with its whole subtree.
+TEST(AccessibilityBridgeTest, HeldNodeComesBackWithItsSubtree) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  // 0 -> 1 -> 2 -> 3 -> 4
+  std::vector<int32_t> node0_children{1};
+  std::vector<int32_t> node1_children{2};
+  std::vector<int32_t> node2_children{3};
+  std::vector<int32_t> node3_children{4};
+  FlutterSemanticsNode2 node0 =
+      CreateSemanticsNode(0, "node 0", &node0_children);
+  FlutterSemanticsNode2 node1 =
+      CreateSemanticsNode(1, "node 1", &node1_children);
+  FlutterSemanticsNode2 node2 =
+      CreateSemanticsNode(2, "node 2", &node2_children);
+  FlutterSemanticsNode2 node3 =
+      CreateSemanticsNode(3, "node 3", &node3_children);
+  FlutterSemanticsNode2 node4 = CreateSemanticsNode(4, "node 4");
+  for (const FlutterSemanticsNode2* node :
+       {&node0, &node1, &node2, &node3, &node4}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  // Node 1 no longer lists node 2, which is sent all the same.
+  node1.child_count = 0;
+  node1.children_in_traversal_order = nullptr;
+  bridge->AddFlutterSemanticsNodeUpdate(node1);
+  bridge->AddFlutterSemanticsNodeUpdate(node2);
+  bridge->CommitUpdates();
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  for (int32_t id : {2, 3, 4}) {
+    EXPECT_FALSE(bridge->GetFlutterPlatformNodeDelegateFromID(id).lock());
+  }
+
+  // Node 1 lists it again.
+  node1.child_count = node1_children.size();
+  node1.children_in_traversal_order = node1_children.data();
+  bridge->AddFlutterSemanticsNodeUpdate(node1);
+  bridge->CommitUpdates();
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  auto node3_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(3).lock();
+  auto node4_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(4).lock();
+  ASSERT_TRUE(node3_delegate);
+  ASSERT_TRUE(node4_delegate);
+  EXPECT_EQ(node3_delegate->GetData().child_ids, std::vector<int32_t>({4}));
+  EXPECT_EQ(node4_delegate->GetName(), "node 4");
+}
+
+// Verify that the first update finds its root when it has a node that no node
+// lists.
+TEST(AccessibilityBridgeTest, FindsRootBesideNodeThatNoNodeLists) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  std::vector<int32_t> root_children{8, 9};
+  FlutterSemanticsNode2 root = CreateSemanticsNode(7, "root", &root_children);
+  FlutterSemanticsNode2 node8 = CreateSemanticsNode(8, "node 8");
+  FlutterSemanticsNode2 node9 = CreateSemanticsNode(9, "node 9");
+  FlutterSemanticsNode2 unlisted1 = CreateSemanticsNode(1, "unlisted 1");
+  FlutterSemanticsNode2 unlisted12 = CreateSemanticsNode(12, "unlisted 12");
+  for (const FlutterSemanticsNode2* node :
+       {&unlisted1, &root, &node8, &node9, &unlisted12}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  EXPECT_EQ(bridge->GetRootAsAXNode()->id(), 7);
+  EXPECT_EQ(bridge->GetRootAsAXNode()->data().child_ids, root_children);
+  EXPECT_FALSE(bridge->GetFlutterPlatformNodeDelegateFromID(1).lock());
+  EXPECT_FALSE(bridge->GetFlutterPlatformNodeDelegateFromID(12).lock());
+}
+
+// Verify that a node keeps one parent when two nodes list it, and that a node
+// can't list one it is under.
+TEST(AccessibilityBridgeTest, LeavesOutChildThatHasAnotherParent) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  std::vector<int32_t> node0_children{1, 2};
+  FlutterSemanticsNode2 node0 =
+      CreateSemanticsNode(0, "node 0", &node0_children);
+  FlutterSemanticsNode2 node1 = CreateSemanticsNode(1, "node 1");
+  FlutterSemanticsNode2 node2 = CreateSemanticsNode(2, "node 2");
+  for (const FlutterSemanticsNode2* node : {&node0, &node1, &node2}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  std::vector<int32_t> node1_children{3, 0};
+  std::vector<int32_t> node2_children{3};
+  node1.child_count = node1_children.size();
+  node1.children_in_traversal_order = node1_children.data();
+  node2.child_count = node2_children.size();
+  node2.children_in_traversal_order = node2_children.data();
+  std::vector<int32_t> node3_children{1};
+  FlutterSemanticsNode2 node3 =
+      CreateSemanticsNode(3, "node 3", &node3_children);
+  for (const FlutterSemanticsNode2* node : {&node1, &node2, &node3}) {
+    bridge->AddFlutterSemanticsNodeUpdate(*node);
+  }
+  bridge->CommitUpdates();
+
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  EXPECT_EQ(bridge->GetRootAsAXNode()->id(), 0);
+  for (int32_t id : {1, 2, 3}) {
+    EXPECT_TRUE(bridge->GetFlutterPlatformNodeDelegateFromID(id).lock());
+  }
+  EXPECT_EQ(bridge->GetTree()->size(), 4);
+}
+
+// Verify that the bridge does not keep pointers into the caller's update.
+TEST(AccessibilityBridgeTest, CopiesSemanticsFlags) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  FlutterSemanticsNode2 root = CreateSemanticsNode(0, "root");
+  auto flags = FlutterSemanticsFlags{.is_button = true};
+  root.flags2 = &flags;
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+
+  flags.is_button = false;
+  bridge->CommitUpdates();
+
+  EXPECT_EQ(bridge->GetRootAsAXNode()->data().role, ax::mojom::Role::kButton);
+}
+
+// Verify that a child without data is left out, and that later updates apply.
+TEST(AccessibilityBridgeTest, LeavesOutChildWithoutData) {
+  std::shared_ptr<TestAccessibilityBridge> bridge =
+      std::make_shared<TestAccessibilityBridge>();
+
+  std::vector<int32_t> root_children{1, 2};
+  FlutterSemanticsNode2 root = CreateSemanticsNode(0, "root", &root_children);
+  FlutterSemanticsNode2 node1 = CreateSemanticsNode(1, "node 1");
+  FlutterSemanticsNode2 node2 = CreateSemanticsNode(2, "node 2");
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+  bridge->AddFlutterSemanticsNodeUpdate(node1);
+  bridge->AddFlutterSemanticsNodeUpdate(node2);
+  bridge->CommitUpdates();
+
+  // Node 1 claims a child that is neither in the tree nor in the update.
+  std::vector<int32_t> invalid_children{99};
+  node1.child_count = invalid_children.size();
+  node1.children_in_traversal_order = invalid_children.data();
+  node1.label = "node 1 with child";
+  bridge->AddFlutterSemanticsNodeUpdate(node1);
+  bridge->CommitUpdates();
+  EXPECT_TRUE(bridge->GetTree()->error().empty()) << bridge->GetTree()->error();
+  EXPECT_EQ(bridge->GetTree()->GetFromId(1)->data().child_ids.size(), 0u);
+  EXPECT_EQ(bridge->GetFlutterPlatformNodeDelegateFromID(1).lock()->GetName(),
+            "node 1 with child");
+
+  // Move node 2 under node 1.
+  std::vector<int32_t> new_root_children{1};
+  root.child_count = new_root_children.size();
+  root.children_in_traversal_order = new_root_children.data();
+  std::vector<int32_t> node1_children{2};
+  node1.child_count = node1_children.size();
+  node1.children_in_traversal_order = node1_children.data();
+  node1.label = "node 1 updated";
+  bridge->accessibility_events.clear();
+  bridge->AddFlutterSemanticsNodeUpdate(root);
+  bridge->AddFlutterSemanticsNodeUpdate(node1);
+  bridge->AddFlutterSemanticsNodeUpdate(node2);
+  bridge->CommitUpdates();
+
+  auto node1_delegate = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
+  ASSERT_TRUE(node1_delegate);
+  EXPECT_EQ(node1_delegate->GetName(), "node 1 updated");
+  EXPECT_EQ(node1_delegate->GetData().child_ids, std::vector<int32_t>({2}));
+  EXPECT_TRUE(bridge->GetFlutterPlatformNodeDelegateFromID(2).lock());
+  EXPECT_FALSE(bridge->accessibility_events.empty());
+}
+
 TEST(AccessibilityBridgeTest, AXTreeManagerTest) {
   std::shared_ptr<TestAccessibilityBridge> bridge =
       std::make_shared<TestAccessibilityBridge>();

@@ -5,6 +5,7 @@
 #ifndef FLUTTER_SHELL_PLATFORM_COMMON_ACCESSIBILITY_BRIDGE_H_
 #define FLUTTER_SHELL_PLATFORM_COMMON_ACCESSIBILITY_BRIDGE_H_
 
+#include <cstdint>
 #include <unordered_map>
 
 #include "flutter/fml/mapping.h"
@@ -161,7 +162,7 @@ class AccessibilityBridge
   // See FlutterSemanticsNode in embedder.h
   typedef struct {
     int32_t id;
-    FlutterSemanticsFlags* flags;
+    FlutterSemanticsFlags flags;
     FlutterSemanticsAction actions;
     int32_t text_selection_base;
     int32_t text_selection_extent;
@@ -184,6 +185,10 @@ class AccessibilityBridge
     int32_t heading_level;
     std::string identifier;
     FlutterSemanticsRole role;
+    // Set only by KeepNode, for a node that Flutter sent nothing about: what
+    // the tree holds for it. Of the other fields only id and
+    // children_in_traversal_order are then used.
+    std::shared_ptr<const ui::AXNodeData> kept_data;
   } SemanticsNode;
 
   // See FlutterSemanticsCustomAction in embedder.h
@@ -194,6 +199,16 @@ class AccessibilityBridge
     std::string hint;
   } SemanticsCustomAction;
 
+  // A node that Flutter sent but that no node lists as its child.
+  struct HeldNode {
+    SemanticsNode node;
+    // The definitions of the node's custom actions, which Flutter sends only
+    // in the update that carries the node.
+    std::vector<SemanticsCustomAction> custom_actions;
+    // Orders the held nodes by age.
+    uint64_t sequence;
+  };
+
   std::unordered_map<AccessibilityNodeId,
                      std::shared_ptr<FlutterPlatformNodeDelegate>>
       id_wrapper_map_;
@@ -202,13 +217,49 @@ class AccessibilityBridge
   std::unordered_map<int32_t, SemanticsNode> pending_semantics_node_updates_;
   std::unordered_map<int32_t, SemanticsCustomAction>
       pending_semantics_custom_action_updates_;
+  std::unordered_map<int32_t, HeldNode> held_semantics_nodes_;
+  uint64_t next_held_sequence_ = 0;
   AccessibilityNodeId last_focused_id_ = ui::AXNode::kInvalidAXID;
 
   void InitAXTree(const ui::AXTreeUpdate& initial_state);
 
+  // Makes the pending updates one that ui::AXTree accepts. It rejects an update
+  // as a whole when a node in it has no parent, or lists a child that has no
+  // data, and the platform's tree then no longer follows the app.
+  //
+  // Flutter sends both. For example, the overlay child of an OverlayPortal is
+  // listed by the node of the portal's anchor. When that node is merged into an
+  // ancestor (a Slider in a MergeSemantics), it is not sent and the ancestor
+  // lists no children, so nothing lists the overlay child.
+  //
+  // A node without a parent is held back until a node lists it, because Flutter
+  // doesn't send it again until it changes. A child without data is left out of
+  // its parent's children.
+  void HoldUnlistedNodes();
+
+  // The id of the tree's root after the pending updates, or std::nullopt if
+  // they don't have one.
+  std::optional<int32_t> FindRootId() const;
+
+  // Holds back node, and the definitions of its custom actions.
+  void HoldNode(SemanticsNode node);
+
+  // Moves the held node with this id back to pending_semantics_node_updates_.
+  // Returns false if there is none.
+  bool RestoreHeldNode(int32_t id);
+
+  // An update that sets node to what the tree holds for it now.
+  static SemanticsNode KeepNode(const ui::AXNode& node);
+
   // Create an update that removes any nodes that will be reparented by
   // pending_semantics_updates_. Returns std::nullopt if none are reparented.
   std::optional<ui::AXTreeUpdate> CreateRemoveReparentedNodesUpdate();
+
+  // Adds to pending_semantics_node_updates_ the nodes in the subtrees of
+  // reparented_ids that have no pending update of their own, as the tree holds
+  // them now. Removing a node from its old parent deletes its whole subtree,
+  // and Flutter sends only the nodes that changed.
+  void KeepReparentedSubtrees(std::vector<int32_t> reparented_ids);
 
   void GetSubTreeList(const SemanticsNode& target,
                       std::vector<SemanticsNode>& result);
