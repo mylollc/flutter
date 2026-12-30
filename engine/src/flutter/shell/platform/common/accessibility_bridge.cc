@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <unordered_set>
 #include <utility>
 
 #include "flutter/third_party/accessibility/ax/ax_tree_manager_map.h"
@@ -19,6 +20,10 @@ constexpr int kHasScrollingAction =
     FlutterSemanticsAction::kFlutterSemanticsActionScrollRight |
     FlutterSemanticsAction::kFlutterSemanticsActionScrollUp |
     FlutterSemanticsAction::kFlutterSemanticsActionScrollDown;
+
+// The most nodes that are held back at a time. Flutter doesn't say when it
+// deletes a node, so the oldest ones go.
+constexpr size_t kMaxHeldNodes = 2000;
 
 // AccessibilityBridge
 AccessibilityBridge::AccessibilityBridge()
@@ -49,11 +54,16 @@ void AccessibilityBridge::AddFlutterSemanticsCustomActionUpdate(
 }
 
 void AccessibilityBridge::CommitUpdates() {
+  HoldUnlistedNodes();
+
   // AXTree cannot move a node in a single update.
   // This must be split across two updates:
   //
   // * Update 1: remove nodes from their old parents.
   // * Update 2: re-add nodes (including their children) to their new parents.
+  //
+  // Update 1 deletes the whole subtree of a removed node. The nodes in it that
+  // Flutter sent nothing about are added back in update 2 as they were.
   //
   // First, start by removing nodes if necessary.
   std::optional<ui::AXTreeUpdate> remove_reparented =
@@ -213,9 +223,197 @@ void AccessibilityBridge::OnAtomicUpdateFinished(
   }
 }
 
+void AccessibilityBridge::HoldUnlistedNodes() {
+  if (pending_semantics_node_updates_.empty()) {
+    return;
+  }
+  std::optional<int32_t> root_id = FindRootId();
+  if (!root_id.has_value()) {
+    return;
+  }
+
+  // Walk the tree as it will be after this update. A node keeps the parent it
+  // has in the tree until a pending node lists it.
+  std::unordered_map<int32_t, int32_t> parents{
+      {root_id.value(), ui::AXNode::kInvalidAXID}};
+  auto is_same_or_ancestor = [&parents](int32_t ancestor, int32_t id) {
+    while (id != ancestor && id != ui::AXNode::kInvalidAXID) {
+      id = parents[id];
+    }
+    return id == ancestor;
+  };
+  std::unordered_set<int32_t> listed_by_pending;
+  std::vector<int32_t> to_visit{root_id.value()};
+  while (!to_visit.empty()) {
+    int32_t id = to_visit.back();
+    to_visit.pop_back();
+
+    auto iter = pending_semantics_node_updates_.find(id);
+    if (iter == pending_semantics_node_updates_.end()) {
+      for (int32_t child_id : tree_->GetFromId(id)->data().child_ids) {
+        if (parents.emplace(child_id, id).second) {
+          to_visit.push_back(child_id);
+        }
+      }
+      continue;
+    }
+
+    // A reference stays valid when RestoreHeldNode adds to the map.
+    SemanticsNode& node = iter->second;
+    std::vector<int32_t> children;
+    children.reserve(node.children_in_traversal_order.size());
+    for (int32_t child_id : node.children_in_traversal_order) {
+      bool has_data = pending_semantics_node_updates_.count(child_id) > 0 ||
+                      tree_->GetFromId(child_id) || RestoreHeldNode(child_id);
+      if (!has_data) {
+        continue;
+      }
+      if (parents.count(child_id) > 0 && is_same_or_ancestor(child_id, id)) {
+        continue;
+      }
+      if (!listed_by_pending.insert(child_id).second) {
+        continue;
+      }
+      if (parents.insert_or_assign(child_id, id).second) {
+        to_visit.push_back(child_id);
+      }
+      children.push_back(child_id);
+    }
+    node.children_in_traversal_order = std::move(children);
+  }
+
+  std::vector<SemanticsNode> unlisted;
+  for (auto iter = pending_semantics_node_updates_.begin();
+       iter != pending_semantics_node_updates_.end();) {
+    if (parents.count(iter->first) > 0) {
+      held_semantics_nodes_.erase(iter->first);
+      ++iter;
+    } else {
+      unlisted.push_back(std::move(iter->second));
+      iter = pending_semantics_node_updates_.erase(iter);
+    }
+  }
+
+  // If the tree has the node, this update removes it with its whole subtree.
+  // Hold the nodes in it that Flutter sent nothing about too, or the node would
+  // come back without them.
+  std::unordered_set<int32_t> held;
+  for (const SemanticsNode& node : unlisted) {
+    held.insert(node.id);
+  }
+  for (size_t i = 0; i < unlisted.size(); i++) {
+    for (int32_t child_id : unlisted[i].children_in_traversal_order) {
+      ui::AXNode* child = tree_->GetFromId(child_id);
+      if (child && parents.count(child_id) == 0 &&
+          held.insert(child_id).second) {
+        SemanticsNode kept = KeepNode(*child);
+        // Leave out the children that now have another parent.
+        std::vector<int32_t>& children = kept.children_in_traversal_order;
+        children.erase(std::remove_if(children.begin(), children.end(),
+                                      [&parents](int32_t kept_child_id) {
+                                        return parents.count(kept_child_id) > 0;
+                                      }),
+                       children.end());
+        unlisted.push_back(std::move(kept));
+      }
+    }
+  }
+  for (SemanticsNode& node : unlisted) {
+    HoldNode(std::move(node));
+  }
+}
+
+std::optional<int32_t> AccessibilityBridge::FindRootId() const {
+  // A tree that has had no update has a root without an id.
+  if (GetRootAsAXNode()->id() != ui::AXNode::kInvalidAXID) {
+    return GetRootAsAXNode()->id();
+  }
+
+  // This is the first update, so it has the whole tree. The root is listed by
+  // no node. If that is so for more than one, most nodes are under the root.
+  std::unordered_set<int32_t> listed;
+  for (const auto& [id, node] : pending_semantics_node_updates_) {
+    listed.insert(node.children_in_traversal_order.begin(),
+                  node.children_in_traversal_order.end());
+  }
+  std::optional<int32_t> root_id;
+  size_t root_size = 0;
+  for (const auto& [id, node] : pending_semantics_node_updates_) {
+    if (listed.count(id) > 0) {
+      continue;
+    }
+    std::unordered_set<int32_t> visited{id};
+    std::vector<int32_t> to_visit{id};
+    while (!to_visit.empty()) {
+      auto iter = pending_semantics_node_updates_.find(to_visit.back());
+      to_visit.pop_back();
+      if (iter == pending_semantics_node_updates_.end()) {
+        continue;
+      }
+      for (int32_t child_id : iter->second.children_in_traversal_order) {
+        if (visited.insert(child_id).second) {
+          to_visit.push_back(child_id);
+        }
+      }
+    }
+    if (visited.size() > root_size ||
+        (visited.size() == root_size && id < root_id.value())) {
+      root_id = id;
+      root_size = visited.size();
+    }
+  }
+  return root_id;
+}
+
+void AccessibilityBridge::HoldNode(SemanticsNode node) {
+  HeldNode held{.sequence = next_held_sequence_++};
+  for (int32_t action_id : node.custom_accessibility_actions) {
+    auto action = pending_semantics_custom_action_updates_.find(action_id);
+    if (action != pending_semantics_custom_action_updates_.end()) {
+      held.custom_actions.push_back(action->second);
+    }
+  }
+  int32_t id = node.id;
+  held.node = std::move(node);
+  held_semantics_nodes_.insert_or_assign(id, std::move(held));
+
+  if (held_semantics_nodes_.size() > kMaxHeldNodes) {
+    held_semantics_nodes_.erase(std::min_element(
+        held_semantics_nodes_.begin(), held_semantics_nodes_.end(),
+        [](const auto& a, const auto& b) {
+          return a.second.sequence < b.second.sequence;
+        }));
+  }
+}
+
+bool AccessibilityBridge::RestoreHeldNode(int32_t id) {
+  auto held = held_semantics_nodes_.find(id);
+  if (held == held_semantics_nodes_.end()) {
+    return false;
+  }
+  for (SemanticsCustomAction& action : held->second.custom_actions) {
+    int32_t action_id = action.id;
+    pending_semantics_custom_action_updates_.emplace(action_id,
+                                                     std::move(action));
+  }
+  pending_semantics_node_updates_.emplace(id, std::move(held->second.node));
+  held_semantics_nodes_.erase(held);
+  return true;
+}
+
+AccessibilityBridge::SemanticsNode AccessibilityBridge::KeepNode(
+    const ui::AXNode& node) {
+  SemanticsNode kept{};
+  kept.id = node.id();
+  kept.kept_data = std::make_shared<const ui::AXNodeData>(node.data());
+  kept.children_in_traversal_order = kept.kept_data->child_ids;
+  return kept;
+}
+
 std::optional<ui::AXTreeUpdate>
 AccessibilityBridge::CreateRemoveReparentedNodesUpdate() {
   std::unordered_map<int32_t, ui::AXNodeData> updates;
+  std::vector<int32_t> reparented_ids;
 
   for (const auto& node_update : pending_semantics_node_updates_) {
     for (int32_t child_id : node_update.second.children_in_traversal_order) {
@@ -234,9 +432,7 @@ AccessibilityBridge::CreateRemoveReparentedNodesUpdate() {
       }
 
       // This pending update moves the current child node.
-      // That new child must have a corresponding pending update.
-      assert(pending_semantics_node_updates_.find(child_id) !=
-             pending_semantics_node_updates_.end());
+      reparented_ids.push_back(child_id);
 
       // Create an update to remove the child from its previous parent.
       int32_t parent_id = child->parent()->id();
@@ -257,6 +453,8 @@ AccessibilityBridge::CreateRemoveReparentedNodesUpdate() {
   if (updates.empty()) {
     return std::nullopt;
   }
+
+  KeepReparentedSubtrees(std::move(reparented_ids));
 
   ui::AXTreeUpdate update{
       .tree_data = tree_->data(),
@@ -284,6 +482,51 @@ AccessibilityBridge::CreateRemoveReparentedNodesUpdate() {
   return update;
 }
 
+void AccessibilityBridge::KeepReparentedSubtrees(
+    std::vector<int32_t> reparented_ids) {
+  std::unordered_map<int32_t, int32_t> new_parents;
+  for (const auto& [id, node] : pending_semantics_node_updates_) {
+    for (int32_t child_id : node.children_in_traversal_order) {
+      new_parents[child_id] = id;
+    }
+  }
+
+  // Walk the subtrees as they will be after this update.
+  std::unordered_set<int32_t> visited(reparented_ids.begin(),
+                                      reparented_ids.end());
+  std::vector<int32_t> to_visit = std::move(reparented_ids);
+  while (!to_visit.empty()) {
+    int32_t id = to_visit.back();
+    to_visit.pop_back();
+
+    auto iter = pending_semantics_node_updates_.find(id);
+    if (iter == pending_semantics_node_updates_.end()) {
+      ui::AXNode* node = tree_->GetFromId(id);
+      if (!node) {
+        // HoldUnlistedNodes left out the children without data.
+        continue;
+      }
+      SemanticsNode kept = KeepNode(*node);
+      // Leave out the children that this update moves to another parent.
+      std::vector<int32_t>& children = kept.children_in_traversal_order;
+      children.erase(std::remove_if(children.begin(), children.end(),
+                                    [&new_parents, id](int32_t child_id) {
+                                      auto parent = new_parents.find(child_id);
+                                      return parent != new_parents.end() &&
+                                             parent->second != id;
+                                    }),
+                     children.end());
+      iter = pending_semantics_node_updates_.emplace(id, std::move(kept)).first;
+    }
+
+    for (int32_t child_id : iter->second.children_in_traversal_order) {
+      if (visited.insert(child_id).second) {
+        to_visit.push_back(child_id);
+      }
+    }
+  }
+}
+
 // Private method.
 void AccessibilityBridge::GetSubTreeList(const SemanticsNode& target,
                                          std::vector<SemanticsNode>& result) {
@@ -300,6 +543,13 @@ void AccessibilityBridge::GetSubTreeList(const SemanticsNode& target,
 
 void AccessibilityBridge::ConvertFlutterUpdate(const SemanticsNode& node,
                                                ui::AXTreeUpdate& tree_update) {
+  if (node.kept_data) {
+    ui::AXNodeData kept_data = *node.kept_data;
+    kept_data.child_ids = node.children_in_traversal_order;
+    tree_update.nodes.push_back(std::move(kept_data));
+    return;
+  }
+
   ui::AXNodeData node_data;
   node_data.id = node.id;
   SetRoleFromFlutterUpdate(node_data, node);
